@@ -1,5 +1,7 @@
 # 提交到 magpie-community/plugins 的操作清单
 
+> 2026-11-27 已提交 PR：https://github.com/magpie-community/plugins/pull/1628（分支 suisanpiaofeng/plugins:seu-chat）。合并后插件出现在 magpie 的 Plugins › Discover。独立仓库：https://github.com/suisanpiaofeng/magpie-seu-chat
+
 包已按社区规范准备好，位于本项目的 `community/seu-chat/`，并通过了社区仓库的官方校验（`bun scripts/check.mjs`：registry ✓ 包加载 ✓ opencode2 字节一致 ✓）与双运行时测试（node --test 与 bun test 均 58/58）。
 
 ## 一次性准备
@@ -55,7 +57,7 @@ gh pr create --title "Add ChatSEU (seu-chat): Southeast University's campus chat
 
 > **What**: adds `packages/seu-chat`, provider id `seu-chat` — ChatSEU (chatseu.seu.edu.cn), Southeast University's on-campus model chat web app (GLM5.3-Flash, Qwen3.8-Flash-Next).
 >
-> **How it works**: browser sign-in through the plugin's own profile (like gemini-web), cookies read back over the browser's local DevTools endpoint and verified against the site's own `userInfo` endpoint; each request is one streamed call to the app's own streamchat endpoint with the whole OpenAI request flattened into one message (like gemini-web/doubao-work); the conversation is deleted server-side when the reply ends. Tool calls: models answer in bare JSON (`{"name","arguments"}`), lifted only when the client declared tools. Cookie expiry is renewed windowlessly once before the account is marked.
+> **How it works**: browser sign-in through the plugin's own profile (like gemini-web), cookies read back over the browser's local DevTools endpoint and verified against the site's own `userInfo` endpoint; each request is one streamed call to the app's own streamchat endpoint with the whole OpenAI request flattened into one message (like gemini-web/doubao-work); the conversation is deleted server-side when the reply ends. Tool calls: models answer in bare JSON (`{"name","arguments"}`), lifted only when the client declared tools. The sign-in is kept alive through magpie's own renewal (auth.refresh + a 25-minute expiry, as the site's session times out on idle).
 >
 > **Safety**: zero dependencies; no data leaves the machine except calls to chatseu.seu.edu.cn itself; never reads the user's everyday browser profile; never stores or fills SSO passwords; no captcha handling; does not touch the site's API-key endpoints. Protocol reverse-engineered from the site frontend on 2026-11-27 — unofficial, may break.
 >
