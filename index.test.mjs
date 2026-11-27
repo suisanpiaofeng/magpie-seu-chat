@@ -103,6 +103,36 @@ test("非流式返回整段 completion", async () => {
   assert.equal(out.choices[0].finish_reason, "stop")
 })
 
+test("工具调用：GLM 写成 ask_question({...}) 且无闭合标签时，流式和非流式都回成 tool_calls（线上事故回归）", async () => {
+  const FN = readFileSync(new URL("./testdata/tool-fncall.sse", import.meta.url), "utf8")
+  const fake = fakeSeu({ stream: new Response(FN, { status: 200, headers: { "content-type": "text/event-stream" } }) })
+  const plugin = createPlugin({
+    client: { auth: { set: async () => {} }, app: { log: async () => {} } },
+    fetchImpl: fake.fetch,
+    newId: () => "call_fn",
+    browser: { profileRoot: () => TMP, signIn: async () => COOKIES, renew: async () => null },
+  })
+  const loader = await plugin.auth.loader(async () => ({ type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "p", accountId: "u" }))
+  const body = { model: "seu-chat/glm-5.3-flash", messages: [{ role: "user", content: "问用户三件事" }], stream: true, tools: [{ type: "function", function: { name: "ask_question", parameters: { type: "object" } } }] }
+  const res = await loader.fetch(BASE + "/chat/completions", { method: "POST", headers: {}, body: JSON.stringify(body) })
+  const text = await readBody(res)
+  const chunks = text.split("\n\n").filter((x) => x.startsWith("data: ") && !x.includes("[DONE]")).map((x) => JSON.parse(x.slice(6)))
+  const calls = chunks.flatMap((c) => c.choices?.[0]?.delta?.tool_calls ?? [])
+  assert.equal(calls[0].function.name, "ask_question")
+  const args = calls.map((c) => c.function.arguments).join("")
+  assert.deepEqual(JSON.parse(args).questions[0].id, "repo")
+  assert.ok(chunks.some((c) => c.choices?.[0]?.finish_reason === "tool_calls"))
+  // 调用之外的文字仍然给用户看，不是整段吞掉
+  const shown = chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("")
+  assert.ok(shown.includes("再等几分钟就能确认"))
+  assert.ok(!shown.includes("ask_question("))
+  // 非流式
+  const res2 = await loader.fetch(BASE + "/chat/completions", { method: "POST", headers: {}, body: JSON.stringify({ ...body, stream: false }) })
+  const out = await res2.json()
+  assert.equal(out.choices[0].finish_reason, "tool_calls")
+  assert.equal(out.choices[0].message.tool_calls[0].function.name, "ask_question")
+})
+
 test("工具调用：<tool_call> 文本回成 tool_calls", async () => {
   const TOOL = readFileSync(new URL("./testdata/tool.sse", import.meta.url), "utf8")
   const { plugin } = makePlugin()
@@ -268,7 +298,7 @@ test("两种登录方式", async () => {
   assert.deepEqual(JSON.parse(r.access).cookies, COOKIES)
   assert.ok(r.refresh.includes("local"))
   // 登录结果带 25 分钟后的 expires：magpie 的保活据此在到期前调用 auth.refresh
-  assert.ok(r.expires > Date.now() + 20 * 60_000 && r.expires <= Date.now() + 25 * 60_000)
+  assert.ok(r.expires > Date.now() + 20 * 60_000 && r.expires <= Date.now() + 25 * 60_000 + 5000)
 
   // 粘贴 Cookie：也是 oauth 形状（能被保活），没有 profile
   assert.equal(methods[1].type, "oauth")
@@ -289,7 +319,8 @@ test("auth.refresh：用存的 cookie 碰一次 userInfo，expires 续 25 分钟
   const got = await plugin.auth.refresh({ type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "p", expires: before, accountId: "u" })
   assert.deepEqual(fake.calls.map((c) => c.path), ["/api/cas/userInfo"])
   assert.match(fake.calls[0].headers.cookie, /SESSION=abc/)
-  assert.ok(got.expires > before + 20 * 60_000 && got.expires <= before + 25 * 60_000)
+  // 上界留 5 秒余量：refresh 里的 Date.now() 比 before 晚几毫秒
+  assert.ok(got.expires > before + 20 * 60_000 && got.expires <= before + 25 * 60_000 + 5000)
   assert.deepEqual(JSON.parse(got.access).cookies, COOKIES)
   assert.equal(typeof plugin.auth.refresh, "function")
   assert.notEqual(plugin.auth.keepAlive, false) // 默认开启后台保活

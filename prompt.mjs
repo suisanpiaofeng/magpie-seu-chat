@@ -201,8 +201,23 @@ export function heldFrom(text, toolNames = null) {
   return text.length
 }
 
+// parseCall reads what a <tool_call> block holds: {"name","arguments"}
+// JSON — or, as GLM writes it on its own (glm-5.3-flash on ChatSEU, a long
+// context, 2026-11-27), function-call syntax: ask_question({"questions":
+// [...]}) , with the closing tag left off. There name is what precedes the
+// "(" and the arguments are the object it opens, read to the object's end.
 function parseCall(raw) {
   let s = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim()
+  const fn = s.match(/^([A-Za-z_][\w.-]*)\s*\(/)
+  if (fn) {
+    const at = fn[0].length
+    const end = jsonEnd(s.slice(at))
+    if (end < 0) return null
+    let args
+    try { args = JSON.parse(s.slice(at, at + end)) } catch { return null }
+    if (!args || typeof args !== "object" || Array.isArray(args)) return null
+    return { name: fn[1], arguments: JSON.stringify(args) }
+  }
   let v
   try { v = JSON.parse(s) } catch { return null }
   if (Array.isArray(v)) v = v[0]

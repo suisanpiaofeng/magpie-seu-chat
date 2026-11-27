@@ -1,2 +1,3 @@
-node_modules/
 testdata/local/
+node_modules/
+*.tmp.mjs
