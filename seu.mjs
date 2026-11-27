@@ -10,8 +10,10 @@ export const ORIGIN = "https://chatseu.seu.edu.cn"
 export const CHAT_URL = ORIGIN + "/chat"
 export const LOGIN_URL =
   "https://auth.seu.edu.cn/dist/#/dist/main/login?service=" + encodeURIComponent(ORIGIN + "/api/cas/call-back?url=L2NoYXQ*")
-// 网页端的上下文比真正的 API 小得多，超了直接不发送
-export const MAX_PROMPT = 600_000
+// 网页端的上下文比真正的 API 小得多，超了直接不发送。实测站点能
+// 处理约 90 万字符（28 万 token），95 万字符回空回复；取 85 万，
+// 留 5% 余量。
+export const MAX_PROMPT = 850_000
 
 // 模型表：id → { name, code }。code 是网页发给后端的数字型号
 // （从前端 bundle 逆出：4 = GLM5.3-Flash，3 = Qwen3.8-Flash-Next），

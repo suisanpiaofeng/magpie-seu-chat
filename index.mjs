@@ -2,7 +2,8 @@
 // OpenAI 请求压成的一条消息，发到网页自己的 streamchat 接口，SSE 回复
 // 边读边翻成 OpenAI chat completion（SSE 或整段）：没有本地服务器，
 // 没有每次请求的浏览器。登录在插件专属的浏览器窗口里由用户自己完成；
-// cookie 过期先无窗口续期一次，再不行才请用户重新登录。See README.md.
+// cookie 过期由 magpie 的 auth.refresh 续期（见下方 KEEP_ALIVE_MS 的
+// 注释），续不上才请用户重新登录。See README.md.
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { renew, profileRoot, signIn } from "./browser.mjs"
@@ -32,9 +33,9 @@ export const KEEP_ALIVE_MS = 25 * 60_000
 const json = (status, message, type) =>
   new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
 
-// models 把 {name, code} 行变成供应商目录的一行：网页只出文本，工具
-// 以文本协议回（tool_call: true），models.dev 里没有这两个 id，不标注
-// 会被 magpie 拿同名 API 模型来猜
+// models 把 {name, code} 行变成供应商目录的一行（OpenCode 形状，OpenCode
+// 1.x/2.x 读它）：网页只出文本，工具以文本协议回（tool_call: true），
+// models.dev 里没有这两个 id，不标注会被 magpie 拿同名 API 模型来猜
 function models(table) {
   const out = {}
   for (const [id, m] of Object.entries(table))
@@ -45,6 +46,31 @@ function models(table) {
       reasoning: false,
       attachment: false,
       modalities: { input: ["text"], output: ["text"] },
+    }
+  return out
+}
+
+// magpieModels 是 magpie 自己读的那份模型表（magpie 形状）：magpie 只认
+// context/output/inputs/image/imageSaid 这些字段，给了 OpenCode 的
+// limit/modalities 它读不到，就会回退到 catalog 按 id 猜——猜出这两个模型
+// 「能收图片」（实测报的是 ["text","image","video","pdf"]），而图片其实
+// 到不了站点（prompt.mjs 把它换成占位符），于是 agent 发图会被静默丢掉。
+// 所以在这里明确说：只收文本。
+export function magpieModels(table) {
+  const out = {}
+  for (const [id, m] of Object.entries(table))
+    out[id] = {
+      id,
+      name: m.name,
+      context: 200000,
+      output: 8192,
+      inputs: ["text"],
+      outputs: ["text"],
+      image: false,
+      imageSaid: true,
+      inputsSaid: true,
+      outputsSaid: true,
+      reasoning: true,
     }
   return out
 }
@@ -79,9 +105,9 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
       s = new SeuClient({
         cookies,
         fetchImpl,
-        renew: cookies && auth?.refresh ? () => browser.renew(auth.refresh, { verify }) : null,
+        renew: null,
         onCookies: (c) => {
-          const stored2 = auth?.type === "api" ? JSON.stringify({ cookies: c }) : JSON.stringify({ cookies: c })
+          const stored2 = JSON.stringify({ cookies: c })
           s.writtenCredential = stored2
           client?.auth
             ?.set?.({
@@ -89,7 +115,10 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
               body:
                 auth?.type === "api"
                   ? { type: "api", key: stored2, metadata: auth?.metadata }
-                  : { type: "oauth", access: stored2, refresh: auth?.refresh ?? "", expires: auth?.expires ?? 0, accountId: auth?.accountId, ...(auth?.name ? { name: auth.name } : {}) },
+                  // 不带 expires：magpie 把它存的值合并进来（all[key] = {...was, ...fields}），
+                  // 带着建会话时的旧快照写回会把 magpie 刚续好的到期时间改回去，
+                  // 甚至写成 0（= 永不到期）而让保活停下来。
+                  : { type: "oauth", access: stored2, refresh: auth?.refresh ?? "", accountId: auth?.accountId, ...(auth?.name ? { name: auth.name } : {}) },
             })
             ?.catch?.(() => {})
         },
@@ -100,9 +129,11 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     return { key, s }
   }
 
-  // askWithRenew 在登录被拒时先用保留的 profile 无窗口续期一次（浏览器
-  // 自己续 cookie），续上就重试；再不行把账号标记给 magpie。
-  // 实测（2026-11-27）：请求超过站点上限（约 90 万字符 / 28 万 token，
+  // askWithRenew 在登录被拒时把账号标记给 magpie（signIn: "expired"），
+  // magpie 随后调 auth.refresh 续期；续不上就请用户重新登录。
+  // 实测（2026-11-27）：CAS 票据关窗即清，无窗口重开浏览器自动续期
+  // 不可行，所以这里不再试那条路。
+  // 另一实测：请求超过站点上限（约 90 万字符 / 28 万 token，
   // 两个模型一致）时，站点不报错，回一个空回复。把它改回 413，magpie
   // 才会告诉 agent 「prompt is too long」去压缩对话，而不是拿到空回答。
   const askWithRenew = async (s, prompt, opts) => {
@@ -118,13 +149,6 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     try {
       return await run()
     } catch (e) {
-      if (e?.signIn && s.cookies && s.renew) {
-        const c = await s.renew().catch(() => null)
-        if (c && Object.keys(c).length) {
-          s.cookies = c
-          return await run()
-        }
-      }
       if (e?.signIn) throw Object.assign(new Error(e.message), { signIn: "expired" })
       throw e
     }
@@ -147,7 +171,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     provider: {
       id: ID,
       async models() {
-        return table()
+        return magpieModels(modelsOf(options))
       },
     },
     auth: {

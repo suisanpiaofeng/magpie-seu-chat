@@ -32,9 +32,9 @@ export const KEEP_ALIVE_MS = 25 * 60_000
 const json = (status, message, type) =>
   new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
 
-// models 把 {name, code} 行变成供应商目录的一行：网页只出文本，工具
-// 以文本协议回（tool_call: true），models.dev 里没有这两个 id，不标注
-// 会被 magpie 拿同名 API 模型来猜
+// models 把 {name, code} 行变成供应商目录的一行（OpenCode 形状，OpenCode
+// 1.x/2.x 读它）：网页只出文本，工具以文本协议回（tool_call: true），
+// models.dev 里没有这两个 id，不标注会被 magpie 拿同名 API 模型来猜
 function models(table) {
   const out = {}
   for (const [id, m] of Object.entries(table))
@@ -45,6 +45,31 @@ function models(table) {
       reasoning: false,
       attachment: false,
       modalities: { input: ["text"], output: ["text"] },
+    }
+  return out
+}
+
+// magpieModels 是 magpie 自己读的那份模型表（magpie 形状）：magpie 只认
+// context/output/inputs/image/imageSaid 这些字段，给了 OpenCode 的
+// limit/modalities 它读不到，就会回退到 catalog 按 id 猜——猜出这两个模型
+// 「能收图片」（实测报的是 ["text","image","video","pdf"]），而图片其实
+// 到不了站点（prompt.mjs 把它换成占位符），于是 agent 发图会被静默丢掉。
+// 所以在这里明确说：只收文本。
+export function magpieModels(table) {
+  const out = {}
+  for (const [id, m] of Object.entries(table))
+    out[id] = {
+      id,
+      name: m.name,
+      context: 200000,
+      output: 8192,
+      inputs: ["text"],
+      outputs: ["text"],
+      image: false,
+      imageSaid: true,
+      inputsSaid: true,
+      outputsSaid: true,
+      reasoning: true,
     }
   return out
 }
@@ -81,7 +106,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
         fetchImpl,
         renew: cookies && auth?.refresh ? () => browser.renew(auth.refresh, { verify }) : null,
         onCookies: (c) => {
-          const stored2 = auth?.type === "api" ? JSON.stringify({ cookies: c }) : JSON.stringify({ cookies: c })
+          const stored2 = JSON.stringify({ cookies: c })
           s.writtenCredential = stored2
           client?.auth
             ?.set?.({
@@ -89,7 +114,10 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
               body:
                 auth?.type === "api"
                   ? { type: "api", key: stored2, metadata: auth?.metadata }
-                  : { type: "oauth", access: stored2, refresh: auth?.refresh ?? "", expires: auth?.expires ?? 0, accountId: auth?.accountId, ...(auth?.name ? { name: auth.name } : {}) },
+                  // 不带 expires：magpie 把它存的值合并进来（all[key] = {...was, ...fields}），
+                  // 带着建会话时的旧快照写回会把 magpie 刚续好的到期时间改回去，
+                  // 甚至写成 0（= 永不到期）而让保活停下来。
+                  : { type: "oauth", access: stored2, refresh: auth?.refresh ?? "", accountId: auth?.accountId, ...(auth?.name ? { name: auth.name } : {}) },
             })
             ?.catch?.(() => {})
         },
@@ -147,7 +175,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     provider: {
       id: ID,
       async models() {
-        return table()
+        return magpieModels(modelsOf(options))
       },
     },
     auth: {

@@ -9,8 +9,8 @@ const COOKIES = { SESSION: "abc" }
 const TMP = "testdata/local"
 
 // 一个 createPlugin 的小工厂：假服务器 + 假浏览器 + 固定 id
-function makePlugin({ options, browser, client } = {}) {
-  const fake = fakeSeu()
+function makePlugin({ options, browser, client, fake: fakeOpts } = {}) {
+  const fake = fakeSeu(fakeOpts)
   const sets = []
   const theClient = client ?? { auth: { set: async (arg) => sets.push(arg) }, app: { log: async () => {} }, tui: { showToast: async () => {} } }
   const plugin = createPlugin({
@@ -46,6 +46,31 @@ test("config 注册供应商和两个文本模型，带 tool_call", async () => 
     modalities: { input: ["text"], output: ["text"] },
   })
   assert.equal(p.models["qwen3.8-flash-next"].name, "Qwen3.8-Flash-Next")
+})
+
+test("provider.models 给 magpie 形状的模型表：只收文本，且明确说了", async () => {
+  const { plugin } = makePlugin()
+  const list = await plugin.provider.models()
+  const m = list["glm-5.3-flash"]
+  assert.equal(m.id, "glm-5.3-flash")
+  assert.equal(m.context, 200000)
+  assert.equal(m.output, 8192)
+  assert.deepEqual(m.inputs, ["text"])
+  assert.deepEqual(m.outputs, ["text"])
+  assert.equal(m.image, false)
+  assert.equal(m.imageSaid, true)
+  assert.equal(m.inputsSaid, true)
+  assert.equal(m.outputsSaid, true)
+})
+
+test("config hook 仍给 OpenCode 形状（limit/modalities），OpenCode 靠它", async () => {
+  const { plugin } = makePlugin()
+  const cfg = { provider: {} }
+  await plugin.config(cfg)
+  const m = cfg.provider[ID].models["glm-5.3-flash"]
+  assert.equal(m.limit.context, 200000)
+  assert.deepEqual(m.modalities.input, ["text"])
+  assert.equal(m.tool_call, true)
 })
 
 test("provider.models 列出同样的表", async () => {
@@ -208,22 +233,6 @@ test("超过 MAX_PROMPT 的请求是 413，fake 没收到请求", async () => {
   assert.equal(fake.calls.length, 0)
 })
 
-test("登录失效：先用 profile 续期一次，再不行才标记账号", async () => {
-  const renewCalls = []
-  const fake = fakeSeu({ post: (n) => (n === 1 ? new Response(JSON.stringify({ status: 302, message: "请重新登录" }), { status: 302 }) : undefined) })
-  const plugin = createPlugin({
-    client: { auth: { set: async () => {} }, app: { log: async () => {} } },
-    fetchImpl: fake.fetch,
-    newId: () => "call_1",
-    browser: { profileRoot: () => TMP, signIn: async () => COOKIES, renew: async (...a) => (renewCalls.push(a), COOKIES) },
-  })
-  const loader = await plugin.auth.loader(async () => ({ type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "profile-x", accountId: "u" }))
-  const res = await loader.fetch(BASE + "/chat/completions", { method: "POST", headers: {}, body: JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "user", content: "hi" }] }) })
-  assert.equal(res.status, 200)
-  assert.equal(renewCalls.length, 1)
-  assert.equal(renewCalls[0][0], "profile-x")
-})
-
 test("登录失效且续期失败：fetch 抛 signIn expired", async () => {
   const fake = fakeSeu({ post: new Response(JSON.stringify({ status: 302, message: "请重新登录" }), { status: 302 }) })
   const plugin = createPlugin({
@@ -351,6 +360,44 @@ test("包的默认导出是插件函数", async () => {
   assert.equal(typeof mod.default, "function")
   const hooks = await mod.default({ client: { auth: { set: async () => {} }, app: { log: async () => {} } } })
   assert.equal(hooks.auth.provider, ID)
+})
+
+test("写回 cookie 时不带 expires：不覆盖 magpie 已经续过的到期时间", async () => {
+  // 站点在回复里续了 cookie → 插件把新的 cookie 写回账号
+  const { plugin, sets } = makePlugin({ fake: { setCookieOnPost: "JSESSIONID=zz9; Path=/" } })
+  const loader = await plugin.auth.loader(async () => ({
+    type: "oauth",
+    access: JSON.stringify({ cookies: COOKIES }),
+    refresh: "p",
+    expires: Date.now() + 25 * 60_000, // 建会话时快照里的旧值
+    accountId: "u",
+  }))
+  await loader.fetch(BASE + "/chat/completions", {
+    method: "POST",
+    headers: {},
+    body: JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "user", content: "hi" }] }),
+  })
+  const written = sets.at(-1)
+  assert.ok(written, "应该写回了一次账号")
+  assert.equal("expires" in written.body, false, "写回时不能带 expires")
+})
+
+test("登录被拒时不尝试无窗口续期，直接把账号标记为要重新登录", async () => {
+  let renewed = false
+  const fake = fakeSeu({ post: new Response(JSON.stringify({ status: 302, message: "请重新登录" }), { status: 302 }) })
+  const plugin = createPlugin({
+    client: { auth: { set: async () => {} }, app: { log: async () => {} } },
+    fetchImpl: fake.fetch,
+    newId: () => "call_1",
+    browser: { profileRoot: () => TMP, signIn: async () => COOKIES, renew: async () => { renewed = true; return COOKIES } },
+  })
+  const loader = await plugin.auth.loader(async () => ({ type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "profile-x", accountId: "u" }))
+  // 站点答 302 → 不再试无窗口续期（实测 CAS 票据关窗即清），直接 signIn: "expired"
+  await assert.rejects(
+    loader.fetch(BASE + "/chat/completions", { method: "POST", headers: {}, body: JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "user", content: "hi" }] }) }),
+    (e) => e.signIn === "expired",
+  )
+  assert.equal(renewed, false, "不该再试无窗口续期")
 })
 
 test("cookiesOf 读两种账号形状", () => {

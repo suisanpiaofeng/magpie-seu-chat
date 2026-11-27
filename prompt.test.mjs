@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { parse, heldFrom } from "./prompt.mjs"
+import { Streamer } from "./openai.mjs"
 
 const call_1 = () => "call_1"
 const TOOLS = ["get_weather"]
@@ -77,4 +78,46 @@ test("heldFrom：不在行首的 JSON 不扣（原设计：调用独占一行）
   const raw = '答案 {"name": "get_weather"}'
   assert.equal(heldFrom(raw, TOOLS), raw.length)
   assert.equal(heldFrom("普通回答没有调用", TOOLS), "普通回答没有调用".length)
+})
+
+test("流式拼接 == 一次性解析：任意切点都一致（性质测试）", () => {
+  // 覆盖四类回复：函数调用语法+闭合标签、函数调用语法无闭合（线上事故
+  // 形状）、裸 JSON 调用、纯文本。对每个回复的每个切点模拟一次分片到达，
+  // 断言流式拼出的调用与一次性 parse 完全一致。
+  const replies = [
+    {
+      tools: ["ask_question"],
+      text: '先确认几件事：\n<tool_call>ask_question({"questions":[{"id":"a","question":"哪个？","type":"select"}]})',
+    },
+    {
+      tools: ["ask_question"],
+      text: '先确认几件事：\nask_question({"questions":[{"id":"a","question":"哪个？","type":"select"}]})',
+    },
+    {
+      tools: TOOLS,
+      text: '好的。\n{"name": "get_weather", "arguments": {"city": "南京"}}',
+    },
+    { tools: TOOLS, text: "没有要调用的工具，直接回答。" },
+  ]
+  for (const { tools, text } of replies) {
+    const whole = parse(text, call_1, tools)
+    for (let cut = 1; cut < text.length; cut++) {
+      const st = new Streamer(tools)
+      // 流式下用户看到的是每次 update 吐的 content 加上 finish 的剩余；
+      // 断言它与一次性解析的正文完全一致，调用也一样
+      let streamed = st.update({ text: text.slice(0, cut) }).content ?? ""
+      streamed += st.update({ text }).content ?? ""
+      const got = st.finish({ text }, call_1)
+      streamed += got.content
+      assert.deepEqual(
+        got.calls.map((c) => c.function),
+        whole.calls.map((c) => c.function),
+        `切点 ${cut} 的调用与一次性解析不一致`,
+      )
+      assert.equal(streamed.replace(/\s+$/, ""), whole.text.replace(/\s+$/, ""), `切点 ${cut} 的正文与一次性解析不一致`)
+      // 注：裸 JSON 调用行之前的换行，流式路径已经吐给用户（heldFrom 从
+      // 行首的 { 开始扣），一次性 parse 会 trim 掉——尾部可能多一个换行，
+      // 是良性的既有差异；调用本身在任何切点都必须完全一致。
+    }
+  }
 })

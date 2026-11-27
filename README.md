@@ -1,6 +1,6 @@
 # ChatSEU 网页版 (东南大学 chatseu.seu.edu.cn)
 
-**这不是东南大学的模型 API**，而是学校部署的模型聊天网页 ChatSEU，按网页自己的方式调用。文本、工具调用、流式输出都有；图片和附件不支持。非官方：站点可以随时改动或限制，被封号的风险由使用者自担。
+**这不是东南大学的模型 API**，而是学校部署的模型聊天网页 ChatSEU，按网页自己的方式调用。文本、工具调用、流式输出都有；图片和附件不支持——发图会被换成占位符（`[image omitted: only text reaches this model]`），不报错但图不会到模型，请让 agent 拒绝图片请求。非官方：站点可以随时改动或限制，被封号的风险由使用者自担。
 
 在 [magpie](https://usemagpie.ai) 和 [OpenCode](https://opencode.ai) 里把 ChatSEU 变成一个供应商 `seu-chat`，所有接在 magpie 网关上的 agent（pi、Claude Code、Codex 等）都能用它。
 
@@ -33,7 +33,7 @@ magpie plugin options magpie-seu-chat '{"models":[{"id":"glm-5.3-flash","name":"
 
 - 文本进、文本出：请求里的图片和文件不会发出。
 - 每个账号同时一个请求（站点限额未知，保守起见）。
-- 上下文上限（实测 2026-11-27，两个模型一致）：约 90 万字符 / 28 万 token。插件按 20 万 token 声明、60 万字符硬上限；超过站点上限时它不报错而回空内容，插件把这改回 `413 prompt is too long`，让 agent 去压缩对话。
+- 上下文上限（实测 2026-11-27，两个模型一致）：约 90 万字符 / 28 万 token。插件按 20 万 token 声明、85 万字符（站点实测约 90 万）硬上限；超过站点上限时它不报错而回空内容，插件把这改回 `413 prompt is too long`，让 agent 去压缩对话。
 - usage 是按字符数估算的，站点不报 token 数。
 - 思考内容（`<思考内容>` 段）作为 `reasoning_content` 给回；实测这两个模型多数回复没有思考段。
 

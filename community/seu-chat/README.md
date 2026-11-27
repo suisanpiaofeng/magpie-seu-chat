@@ -64,7 +64,7 @@ magpie plugin options magpie-seu-chat '{"models":[{"id":"glm-5.3-flash","name":"
 - Text only: images and files in a request are left out.
 - One request at a time per account (the site's limits are unknown; this is
   the conservative setting).
-- Context limit (measured 2026-11-27, both models): about 900,000 characters / 280K tokens. The plugin declares 200K tokens and refuses past 600,000 characters; past the site's limit it answers an empty reply, which the plugin turns into `413 prompt is too long` so the agent compacts.
+- Context limit (measured 2026-11-27, both models): about 900,000 characters / 280K tokens. The plugin declares 200K tokens and refuses past 850,000 characters; past the site's limit it answers an empty reply, which the plugin turns into `413 prompt is too long` so the agent compacts.
 - Usage is estimated from character counts; the site reports no token counts.
 
 ## Install
@@ -93,7 +93,7 @@ Environment variables: `SEU_CHAT_BROWSER` (browser path), `SEU_CHAT_PROFILE`
 
 ## 中文
 
-**这不是模型 API**，而是东南大学的校园模型聊天网页 ChatSEU，按网页自己的方式调用。文本、工具调用、流式输出都有；图片和附件不支持。非官方：站点可以随时改动或限制，使用风险自担。
+**这不是模型 API**，而是东南大学的校园模型聊天网页 ChatSEU，按网页自己的方式调用。文本、工具调用、流式输出都有；图片和附件不支持：发图会被换成占位符（`[image omitted: only text reaches this model]`），不报错但图不会到模型——请让 agent 拒绝图片请求。非官方：站点可以随时改动或限制，使用风险自担。
 
 在 [magpie](https://usemagpie.ai) 和 [OpenCode](https://opencode.ai) 里把
 ChatSEU 变成一个供应商 `seu-chat`，所有接在 magpie 网关上的 agent 都能用。
@@ -131,7 +131,7 @@ ChatSEU 变成一个供应商 `seu-chat`，所有接在 magpie 网关上的 agen
 
 - 文本进、文本出：请求里的图片和文件不会发出。
 - 每个账号同时一个请求（站点限额未知，保守起见）。
-- 上下文上限（实测 2026-11-27，两个模型一致）：约 90 万字符 / 28 万 token。插件按 20 万 token 声明、60 万字符硬上限；超过站点上限时它回空内容，插件把这改回 `413 prompt is too long`。
+- 上下文上限（实测 2026-11-27，两个模型一致）：约 90 万字符 / 28 万 token。插件按 20 万 token 声明、85 万字符（站点实测约 90 万）硬上限；超过站点上限时它回空内容，插件把这改回 `413 prompt is too long`。
 - usage 按字符数估算，站点不报 token 数。
 
 ### 安装

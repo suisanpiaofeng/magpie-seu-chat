@@ -9,8 +9,8 @@ const COOKIES = { SESSION: "abc" }
 const TMP = "testdata/local"
 
 // 一个 createPlugin 的小工厂：假服务器 + 假浏览器 + 固定 id
-function makePlugin({ options, browser, client } = {}) {
-  const fake = fakeSeu()
+function makePlugin({ options, browser, client, fake: fakeOpts } = {}) {
+  const fake = fakeSeu(fakeOpts)
   const sets = []
   const theClient = client ?? { auth: { set: async (arg) => sets.push(arg) }, app: { log: async () => {} }, tui: { showToast: async () => {} } }
   const plugin = createPlugin({
@@ -46,6 +46,31 @@ test("config 注册供应商和两个文本模型，带 tool_call", async () => 
     modalities: { input: ["text"], output: ["text"] },
   })
   assert.equal(p.models["qwen3.8-flash-next"].name, "Qwen3.8-Flash-Next")
+})
+
+test("provider.models 给 magpie 形状的模型表：只收文本，且明确说了", async () => {
+  const { plugin } = makePlugin()
+  const list = await plugin.provider.models()
+  const m = list["glm-5.3-flash"]
+  assert.equal(m.id, "glm-5.3-flash")
+  assert.equal(m.context, 200000)
+  assert.equal(m.output, 8192)
+  assert.deepEqual(m.inputs, ["text"])
+  assert.deepEqual(m.outputs, ["text"])
+  assert.equal(m.image, false)
+  assert.equal(m.imageSaid, true)
+  assert.equal(m.inputsSaid, true)
+  assert.equal(m.outputsSaid, true)
+})
+
+test("config hook 仍给 OpenCode 形状（limit/modalities），OpenCode 靠它", async () => {
+  const { plugin } = makePlugin()
+  const cfg = { provider: {} }
+  await plugin.config(cfg)
+  const m = cfg.provider[ID].models["glm-5.3-flash"]
+  assert.equal(m.limit.context, 200000)
+  assert.deepEqual(m.modalities.input, ["text"])
+  assert.equal(m.tool_call, true)
 })
 
 test("provider.models 列出同样的表", async () => {
@@ -351,6 +376,26 @@ test("包的默认导出是插件函数", async () => {
   assert.equal(typeof mod.default, "function")
   const hooks = await mod.default({ client: { auth: { set: async () => {} }, app: { log: async () => {} } } })
   assert.equal(hooks.auth.provider, ID)
+})
+
+test("写回 cookie 时不带 expires：不覆盖 magpie 已经续过的到期时间", async () => {
+  // 站点在回复里续了 cookie → 插件把新的 cookie 写回账号
+  const { plugin, sets } = makePlugin({ fake: { setCookieOnPost: "JSESSIONID=zz9; Path=/" } })
+  const loader = await plugin.auth.loader(async () => ({
+    type: "oauth",
+    access: JSON.stringify({ cookies: COOKIES }),
+    refresh: "p",
+    expires: Date.now() + 25 * 60_000, // 建会话时快照里的旧值
+    accountId: "u",
+  }))
+  await loader.fetch(BASE + "/chat/completions", {
+    method: "POST",
+    headers: {},
+    body: JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "user", content: "hi" }] }),
+  })
+  const written = sets.at(-1)
+  assert.ok(written, "应该写回了一次账号")
+  assert.equal("expires" in written.body, false, "写回时不能带 expires")
 })
 
 test("cookiesOf 读两种账号形状", () => {
