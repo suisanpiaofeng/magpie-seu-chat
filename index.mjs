@@ -301,8 +301,12 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           const m = modelsOf(options)[model]
           if (!m) return json(404, `没有模型 ${model}。ChatSEU 有：${Object.keys(modelsOf(options)).join("、")}。`, "model_not_found")
           const prompt = flatten(body)
-          // 声明了工具才让解析器把裸 JSON（{"name","arguments"}）读成调用
-          const toolNames = (Array.isArray(body.tools) ? body.tools : []).map((t) => (t?.function ?? t)?.name).filter((n) => typeof n === "string")
+          // 声明了工具才让解析器把裸 JSON（{"name","arguments"}）读成调用；
+          // 连 schema 一起给，空工具名的调用可以按参数键唯一匹配补名
+          const toolNames = (Array.isArray(body.tools) ? body.tools : [])
+            .map((t) => (t?.function ?? t))
+            .filter((f) => f && typeof f.name === "string" && f.name)
+            .map((f) => ({ name: f.name, parameters: f.parameters }))
           const id = "chatcmpl-" + Math.random().toString(36).slice(2)
           const promptTokens = () => estimateTokens(prompt)
           const ask = (onUpdate, sig) => askWithRenew(s, prompt, { modelCode: m.code, signal: sig, onUpdate })

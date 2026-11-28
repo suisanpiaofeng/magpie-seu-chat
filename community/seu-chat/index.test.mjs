@@ -470,3 +470,30 @@ test("usage.prompt_tokens 用 estimateTokens 而不是 length/3", async () => {
   const j = await res.json()
   assert.ok(j.usage.prompt_tokens > 2000, "中文 3000 字不应被报成 1000 token")
 })
+
+test("空工具名：参数唯一匹配声明工具的 schema 就补名抬升；多匹配则 502（2026-11-28 真机）", async () => {
+  // glm-5.3-flash 长提示下写出 {"name": "", "arguments": {"path": "D:/桌面/novel"}}
+  const sseBody = 'event: metadata\nid: c1\ndata: {"rounds":1}\n\ndata: {"name": "", "arguments": {"path": "D:/桌面/novel"}}\n\ndata: [DONE]\n\n'
+  const fetchImpl = async (url) =>
+    String(url).includes("messageId=")
+      ? new Response(sseBody, { status: 200, headers: { "content-type": "text/event-stream" } })
+      : new Response(JSON.stringify({ code: 0, response: "m1" }), { status: 200, headers: { "content-type": "application/json" } })
+  const p = createPlugin({ client: null, fetchImpl, newId: () => "call_x" })
+  const loader = await p.auth.loader(async () => ({ type: "oauth", access: JSON.stringify({ cookies: { S: "1" } }) }))
+  const call = (tools) =>
+    loader.fetch("https://seu-chat.invalid/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "user", content: "看看目录" }], tools }) })
+  const A = await (
+    await call([
+      { type: "function", function: { name: "list_dir", parameters: { type: "object", properties: { path: { type: "string" } } } } },
+      { type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } },
+    ])
+  ).json()
+  assert.equal(A.choices[0].finish_reason, "tool_calls")
+  assert.equal(A.choices[0].message.tool_calls[0].function.name, "list_dir")
+  const B = await call([
+    { type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } },
+    { type: "function", function: { name: "list_dir", parameters: { type: "object", properties: { path: { type: "string" } } } } },
+  ])
+  assert.equal(B.status, 502)
+  assert.equal((await B.json()).error.type, "seu_unreadable_call")
+})

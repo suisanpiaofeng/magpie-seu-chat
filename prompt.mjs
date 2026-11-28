@@ -39,14 +39,37 @@ function callText(c) {
   return OPEN + JSON.stringify({ name: f?.name, arguments: args }) + CLOSE
 }
 
+// toolNames 可以是字符串数组，或 {name, parameters?} 对象数组（带 schema
+// 时，空工具名的调用可以按参数键唯一匹配补名）。namesOf 统一取出名字。
+const namesOf = (toolNames) =>
+  Array.isArray(toolNames) ? toolNames.map((t) => (typeof t === "string" ? t : t?.name ?? t?.function?.name)).filter((n) => typeof n === "string" && n) : []
+
 // normalizeName 把模型写的工具名对到客户端声明的那个上：大小写与
 // 标点不敏感（Read → read），`functions.` / `tools.` 前缀剥掉；对不上
 // 返回 null（没声明工具时一律 null）。
 export function normalizeName(name, toolNames) {
   const n = String(name ?? "").trim().replace(/^(functions|tools)\./, "")
-  if (!Array.isArray(toolNames) || !toolNames.length) return null
+  const names = namesOf(toolNames)
+  if (!names.length) return null
   const key = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "")
-  return toolNames.find((t) => key(t) === key(n)) ?? null
+  return names.find((t) => key(t) === key(n)) ?? null
+}
+
+// matchByArgs：工具名为空、但参数对象的键恰好是某一个声明工具 schema
+// 的属性子集且只有它一个匹配 → 返回那个工具名；0 个或多个匹配都返回
+// null（不猜）。glm-5.3-flash 在长提示下会写出 "name": "" 但参数正确。
+function matchByArgs(args, toolNames) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return null
+  const keys = Object.keys(args)
+  if (!keys.length) return null
+  const hits = []
+  for (const t of Array.isArray(toolNames) ? toolNames : []) {
+    const name = typeof t === "string" ? t : t?.name ?? t?.function?.name
+    const props = (typeof t === "object" ? t?.parameters ?? t?.function?.parameters : null)?.properties
+    if (!name || !props || typeof props !== "object") continue
+    if (keys.every((k) => k in props)) hits.push(name)
+  }
+  return hits.length === 1 ? hits[0] : null
 }
 
 // choice reads tool_choice into what the prompt asks of the model.
@@ -157,11 +180,13 @@ function candidateStarts(text, toolNames) {
 // callFrom 把一个对象读成 {name, arguments}。name 走白名单；arguments
 // 缺失且声明了工具时把其余键当参数（glm 的扁平漂移）；参数可以是字符串
 // 化的 JSON。checkNames=false 用于 {"tool_calls":[…]}（无条件认）。
+// 工具名为空但有参数：先按参数键唯一匹配补名，匹配不到返回 UNREADABLE
+// （有调用意图、读不出），调用方记进 unreadable 而不是漏成正文。
+const UNREADABLE = Symbol("unreadable")
 function callFrom(v, toolNames, { checkNames = true } = {}) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null
   const rawName = v.name ?? v.function?.name ?? v.tool ?? v.function?.tool
-  const name = checkNames ? normalizeName(rawName, toolNames) : String(rawName ?? "").trim()
-  if (!name) return null
+  let name = checkNames ? normalizeName(rawName, toolNames) : String(rawName ?? "").trim()
   let raw = v.arguments ?? v.parameters ?? v.input ?? v.args ?? v.function?.arguments
   if (raw == null) {
     if (!(Array.isArray(toolNames) && toolNames.length)) return null
@@ -175,6 +200,12 @@ function callFrom(v, toolNames, { checkNames = true } = {}) {
     try { args = JSON.parse(args) } catch { return null }
   }
   if (!args || typeof args !== "object" || Array.isArray(args)) return null
+  if (!name && checkNames) {
+    // 空名：参数写得像某个声明工具的（键是其 schema 属性的子集）就补名
+    name = matchByArgs(args, toolNames)
+    if (!name) return v.arguments !== undefined || v.parameters !== undefined ? UNREADABLE : null
+  }
+  if (!name) return null
   return { name, arguments: JSON.stringify(args) }
 }
 
@@ -186,7 +217,9 @@ function jsonCalls(v, toolNames = null) {
     try { f = JSON.parse(v.replace(/,\s*([}\]])/g, "$1")) } catch { return null }
   }
   if (Array.isArray(f)) {
-    const calls = f.map((x) => callFrom(x, toolNames)).filter(Boolean)
+    const got = f.map((x) => callFrom(x, toolNames))
+    if (got.includes(UNREADABLE)) return UNREADABLE
+    const calls = got.filter(Boolean)
     return calls.length ? calls : null
   }
   const list = f?.tool_calls
@@ -195,7 +228,7 @@ function jsonCalls(v, toolNames = null) {
     return calls.length ? calls : null
   }
   const one = callFrom(f, toolNames)
-  return one ? [one] : null
+  return one === UNREADABLE ? UNREADABLE : one ? [one] : null
 }
 
 function looksDeclared(slice, toolNames) {
@@ -237,7 +270,10 @@ export function liftCalls(text, toolNames = null) {
   for (const cand of candidates.reverse()) {
     const slice = rest.slice(cand.at, cand.end)
     const got = cand.incomplete ? null : jsonCalls(slice, toolNames)
-    if (got && got.length) {
+    if (got === UNREADABLE) {
+      unreadable.push({ at: cand.at, raw: slice })
+      rest = rest.slice(0, cand.at) + rest.slice(cand.end)
+    } else if (got && got.length) {
       calls.unshift(...got)
       rest = rest.slice(0, cand.at) + rest.slice(cand.end)
     } else if (cand.incomplete && looksDeclared(slice, toolNames)) {

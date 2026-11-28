@@ -193,3 +193,35 @@ test("flatten：tool_choice 指定的工具名也按大小写不敏感匹配", (
   const body = { messages: [{ role: "user", content: "x" }], tools: [{ function: { name: "bash", parameters: { type: "object" } } }], tool_choice: { type: "function", function: { name: "Bash" } } }
   assert.ok(flatten(body).includes("You must call the tool bash now."))
 })
+
+test("空工具名但有 arguments：有调用意图读不出 → unreadable，不漏成正文（2026-11-28 真机）", () => {
+  const text = '{"name": "", "arguments": {"path": "D:/桌面/novel"}}'
+  const r = parse(text, call_1, ["bash", "list_dir", "read"])
+  assert.equal(r.calls.length, 0)
+  assert.equal(r.unreadable.length, 1, "记为 unreadable")
+  assert.equal(r.text.trim(), "", "不留在正文")
+})
+
+test("空工具名但参数能唯一匹配一个声明工具的 schema → 补上名字抬升", () => {
+  // 工具 schemas：只有 list_dir 有 path；bash 有 command
+  const tools = [
+    { function: { name: "list_dir", parameters: { type: "object", properties: { path: { type: "string" } } } } },
+    { function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } },
+  ]
+  const text = '{"name": "", "arguments": {"path": "D:/桌面/novel"}}'
+  const r = parse(text, call_1, tools)
+  assert.equal(r.calls.length, 1)
+  assert.equal(r.calls[0].function.name, "list_dir")
+  assert.deepEqual(JSON.parse(r.calls[0].function.arguments), { path: "D:/桌面/novel" })
+})
+
+test("空工具名且参数匹配多个工具 → 不猜，记 unreadable", () => {
+  const tools = [
+    { function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } },
+    { function: { name: "list_dir", parameters: { type: "object", properties: { path: { type: "string" } } } } },
+  ]
+  const text = '{"name": "", "arguments": {"path": "x"}}'
+  const r = parse(text, call_1, tools)
+  assert.equal(r.calls.length, 0)
+  assert.equal(r.unreadable.length, 1)
+})
