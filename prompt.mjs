@@ -246,18 +246,22 @@ export function liftCalls(text, toolNames = null) {
   const unreadable = []
   let rest = ""
   let i = 0
-  // 阶段 1：<tool_call> 块。读不出的保持原状留在正文（历史行为：流式
-  // 被截断的函数语法文字不丢）。
+  // 阶段 1：<tool_call> 块。块以 </tool_call> 或下一个 <tool_call> 结束
+  // （模型连开两个不闭合时每块各读各的）。读不出的记 unreadable——它
+  // 带着插件自己要求的标签，是有调用意图的，不当正文漏出去。
   while (i < text.length) {
     const at = text.indexOf(OPEN, i)
     if (at < 0) { rest += text.slice(i); break }
     rest += text.slice(i, at)
-    const end = text.indexOf(CLOSE, at + OPEN.length)
+    const close = text.indexOf(CLOSE, at + OPEN.length)
+    const next = text.indexOf(OPEN, at + OPEN.length)
+    // 块尾：第一个出现的闭合标签或下一个开标签（谁先到算谁）
+    const end = close < 0 ? next : next < 0 ? close : Math.min(close, next)
     const raw = text.slice(at + OPEN.length, end < 0 ? text.length : end)
     const call = parseCall(raw)
     if (call) calls.push(call)
-    else rest += text.slice(at, end < 0 ? text.length : end + CLOSE.length)
-    i = end < 0 ? text.length : end + CLOSE.length
+    else unreadable.push({ at, raw: text.slice(at, end < 0 ? text.length : end) })
+    i = end < 0 ? text.length : close >= 0 && close <= (next < 0 ? Infinity : next) ? close + CLOSE.length : next
   }
   // 阶段 2：rest 里的 JSON 候选，从后往前处理（位置不失效）。
   const candidates = []
@@ -307,20 +311,32 @@ export function heldFrom(text, toolNames = null) {
   return text.length
 }
 
+// jsObjectToJson 把 JS 对象字面量风格的参数（键无引号、单引号）转成
+// 能 JSON.parse 的文本：find(pattern:"x") / find({pattern: 'x'}) 都行。
+function jsObjectToJson(s) {
+  const t = s
+    .replace(/(^|[({,]\s*)([A-Za-z_$][\w$]*)\s*:/g, '$1"$2":')
+    .replace(/'/g, '"')
+  return t.trim().startsWith("{") ? t : "{" + t + "}" // 括号里直接是键值对：包成对象
+}
+
 // parseCall reads what a <tool_call> block holds: {"name","arguments"}
 // JSON — or GLM's own function-call syntax ask_question({...}), with the
 // closing tag left off. The block is the format the plugin itself asks
-// for, so it is read without a name whitelist.
+// for, so it is read without a name whitelist. JS-object-style arguments
+// (bare keys, single quotes) are accepted too — glm writes them.
 function parseCall(raw) {
   let s = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim()
-  const fn = s.match(/^([A-Za-z_][\w.-]*)\s*\(/)
+  const fn = s.match(/^([A-Za-z_][\w.-]*)\s*(\((.*)\)\s*)?$/s)
+  if (fn && !fn[2]) return { name: fn[1], arguments: "{}" } // 只有名字、没参数：ls
   if (fn) {
-    const at = fn[0].length
-    const end = jsonEnd(s.slice(at))
-    if (end < 0) return null
+    const inner = fn[3].trim()
     let args
-    try { args = JSON.parse(s.slice(at, at + end)) } catch { return null }
-    if (!args || typeof args !== "object" || Array.isArray(args)) return null
+    try { args = JSON.parse(inner) } catch {
+      try { args = JSON.parse(jsObjectToJson(inner)) } catch { return null }
+    }
+    if (args === undefined) return null
+    if (typeof args !== "object" || Array.isArray(args)) return null
     return { name: fn[1], arguments: JSON.stringify(args) }
   }
   let v

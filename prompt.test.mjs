@@ -29,11 +29,12 @@ test("函数调用写法：闭合标签在场、参数带嵌套括号与字符�
   assert.equal(r.text, "")
 })
 
-test("函数调用写法：参数没写完（流被截断）不当成调用，文字不丢", () => {
+test("函数调用写法：参数没写完（流被截断）不当成调用，记 unreadable 让流报错重试", () => {
   const text = '<tool_call>write({"path":"a.txt","content":"没写完'
   const r = parse(text, call_1, ["write"])
   assert.equal(r.calls.length, 0)
-  assert.ok(r.text.includes("没写完"))
+  assert.equal(r.unreadable.length, 1)
+  assert.equal(r.text.trim(), "")
 })
 
 test("函数调用写法：名字不像函数（中文/空）不当成调用", () => {
@@ -224,4 +225,38 @@ test("空工具名且参数匹配多个工具 → 不猜，记 unreadable", () =
   const r = parse(text, call_1, tools)
   assert.equal(r.calls.length, 0)
   assert.equal(r.unreadable.length, 1)
+})
+
+test("<tool_call> 开了但读不出（无闭合、连开两个）→ 不漏成正文，读得出的抬升（2026-11-28 真机）", () => {
+  const text = '<tool_call>ls<tool_call>find(pattern:"**/书童")'
+  const r = parse(text, call_1, ["bash", "ls", "find"])
+  assert.equal(r.text.trim(), "", "不留在正文")
+  // 两块都能读（ls 无参、find JS 风格），所以不记 unreadable；若读不出则必须记
+  assert.ok(r.calls.length + r.unreadable.length >= 2, "两个块要么抬升要么记 unreadable")
+})
+
+test("<tool_call> 开了但真的读不出（名字不是工具也没参数）→ unreadable，不漏成正文", () => {
+  const text = '<tool_call>看不懂这个<tool_call>也不是调用'
+  const r = parse(text, call_1, ["bash"])
+  assert.equal(r.text.trim(), "")
+  assert.equal(r.unreadable.length, 2)
+})
+
+test("函数语法里键没加引号（JS 对象风格）也能读成调用", () => {
+  // glm 写 find(pattern:"**/书童") 而不是 find({"pattern":"..."})
+  const text = '<tool_call>find(pattern:"**/书童")</tool_call>'
+  const r = parse(text, call_1, ["find"])
+  assert.equal(r.calls.length, 1)
+  assert.equal(r.calls[0].function.name, "find")
+  assert.deepEqual(JSON.parse(r.calls[0].function.arguments), { pattern: "**/书童" })
+})
+
+test("连开的两个 <tool_call> 块各读各的：无参数的 ls + JS 风格的 find", () => {
+  const text = '<tool_call>ls<tool_call>find(pattern:"**/书童")'
+  const r = parse(text, call_1, ["ls", "find"])
+  assert.deepEqual(r.calls.map((c) => c.function.name), ["ls", "find"])
+  assert.deepEqual(JSON.parse(r.calls[0].function.arguments), {})
+  assert.deepEqual(JSON.parse(r.calls[1].function.arguments), { pattern: "**/书童" })
+  assert.equal(r.unreadable.length, 0)
+  assert.equal(r.text.trim(), "")
 })
