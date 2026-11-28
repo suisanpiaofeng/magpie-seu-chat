@@ -34,7 +34,7 @@ magpie plugin options magpie-seu-chat '{"models":[{"id":"glm-5.3-flash","name":"
 - 文本进、文本出：请求里的图片和文件不会发出。
 - 每个账号同时一个请求（站点限额未知，保守起见）。
 - 上下文上限（实测 2026-11-27，两个模型一致）：约 90 万字符 / 28 万 token。插件按 20 万 token 声明、85 万字符（站点实测约 90 万）硬上限；超过站点上限时它不报错而回空内容，插件把这改回 `413 prompt is too long`，让 agent 去压缩对话。
-- usage 是按字符数估算的，站点不报 token 数。
+- usage 是估算的：中文按每字 1 token、其余按每 4 字符 1 token；站点不报真实 token 数。
 - 思考内容（`<思考内容>` 段）作为 `reasoning_content` 给回；实测这两个模型多数回复没有思考段。
 
 ## 安装
@@ -46,6 +46,17 @@ magpie provider test seu-chat              # 验证
 ```
 
 环境变量：`SEU_CHAT_BROWSER`（浏览器路径）、`SEU_CHAT_PROFILE`（profile 存放目录）。
+
+## 故障排查
+
+- **报错含 `aTrust` / HTTP 307**：学校的零信任网关（aTrust）把请求拦下了，请求没到 ChatSEU。先打开 aTrust 客户端确认隧道已连接、应用已认证；如果用 Clash 之类的代理，给 `*.seu.edu.cn` 加一条 `DIRECT` 规则——走境外出口访问校内站点会被 gateway 直接 307。
+- **报错 `seu_unreadable_call`**：模型把工具调用写成了插件读不出的形状（多半是被截断），插件放弃了这次回复让网关重试。连续出现请反馈复现对话。
+- **报错 `seu_timeout` / `seu_stream_stalled`**：站点 30 秒没回响应头，或回复流 2 分钟没有新内容。重试几次；持续出现说明站点在维护或网络不通。
+- **只有思考、没有正文**：这类回复会以 502 返回让 agent 重试，不会被当成一次完整回答（否则 Claude Code / Codex 会直接停下）。
+
+## 开发
+
+`community/seu-chat/` 是由 `bun run sync` 从根目录生成的，不要手改；根目录是唯一的源。
 
 ## 已知风险与不做的事
 
