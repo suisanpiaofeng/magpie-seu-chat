@@ -5,6 +5,9 @@
 //   POST /api/chat/del-conversation   删掉用完即弃的对话
 // 整个插件的会话凭据是 chatseu.seu.edu.cn 的 cookie（整包保存，不做白名单）。
 import { readSSE, Assembler } from "./sse.mjs"
+import { SeuError } from "./errors.mjs"
+
+export { SeuError }
 
 export const ORIGIN = "https://chatseu.seu.edu.cn"
 export const CHAT_URL = ORIGIN + "/chat"
@@ -31,16 +34,7 @@ export function modelsOf(options = {}) {
   return out
 }
 
-export class SeuError extends Error {
-  constructor(message, { code = "seu_error", status = 502, signIn = false, retryAfter } = {}) {
-    super(message)
-    this.name = "SeuError"
-    this.code = code
-    this.status = status
-    this.signIn = signIn
-    this.retryAfter = retryAfter
-  }
-}
+// SeuError 定义在 errors.mjs（sse.mjs 也要抛它，避免循环 import）；上面 re-export。
 
 // what Chrome sends；请求应该长得像这些 cookie 所来自的那个浏览器
 export function userAgent(platform = process.platform) {
@@ -94,7 +88,7 @@ export class SeuClient {
     // 登录被拒时由调用方（index.mjs）用的无窗口续期；SeuClient 自己不用它
     this.renew = renew
     this.platform = platform
-    this.timeouts = { connect: 30_000, stream: 600_000, ...timeouts }
+    this.timeouts = { connect: 30_000, stream: 600_000, idle: 120_000, ...timeouts }
   }
 
   // deadline 在 ms 内跑完 run；timeout 时以带 retryAfter 的 SeuError 中止
@@ -249,7 +243,7 @@ export class SeuClient {
               const d = a.push(ev.data)
               if (d.reasoning || d.content) onUpdate?.(d)
             },
-            { signal: sig },
+            { signal: sig, idleMs: this.timeouts.idle },
           ),
         signal,
         this.timeouts.stream,

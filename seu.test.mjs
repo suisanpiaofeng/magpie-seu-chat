@@ -289,3 +289,12 @@ test("429 带 retryAfter: 60", async () => {
     return true
   })
 })
+
+test("客户端取消：上游请求被中止、对话尽力删除", async () => {
+  const ctl = new AbortController()
+  const fake = fakeSeu({ post: { code: 0, response: "m1" } })
+  const client = new SeuClient({ cookies: COOKIES, fetchImpl: fake.fetch })
+  const p = client.ask("你好", { modelCode: 4, signal: ctl.signal, onUpdate: () => ctl.abort() })
+  await assert.rejects(p, (e) => e.name === "AbortError")
+  assert.ok(fake.calls.some((c) => c.path === "/api/chat/del-conversation"), "删对话被调用过")
+})
