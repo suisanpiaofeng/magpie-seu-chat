@@ -32,12 +32,13 @@ export function modelsOf(options = {}) {
 }
 
 export class SeuError extends Error {
-  constructor(message, { code = "seu_error", status = 502, signIn = false } = {}) {
+  constructor(message, { code = "seu_error", status = 502, signIn = false, retryAfter } = {}) {
     super(message)
     this.name = "SeuError"
     this.code = code
     this.status = status
     this.signIn = signIn
+    this.retryAfter = retryAfter
   }
 }
 
@@ -86,13 +87,40 @@ export function mergeSetCookie(cookies, res) {
 }
 
 export class SeuClient {
-  constructor({ cookies, fetchImpl = globalThis.fetch, onCookies, renew, platform = process.platform } = {}) {
+  constructor({ cookies, fetchImpl = globalThis.fetch, onCookies, renew, platform = process.platform, timeouts = {} } = {}) {
     this.cookies = cookies ?? {}
     this.fetchImpl = fetchImpl
     this.onCookies = onCookies
     // 登录被拒时由调用方（index.mjs）用的无窗口续期；SeuClient 自己不用它
     this.renew = renew
     this.platform = platform
+    this.timeouts = { connect: 30_000, stream: 600_000, ...timeouts }
+  }
+
+  // deadline 在 ms 内跑完 run；timeout 时以带 retryAfter 的 SeuError 中止
+  // 传给 run 的 signal。外部 signal 先中止（客户端取消）则原样抛出。
+  async deadline(run, signal, ms, label) {
+    const ctl = new AbortController()
+    let timedOut = false
+    const err = new SeuError(`ChatSEU ${label}超时（${Math.round(ms / 1000)} 秒没有回音），请稍后重试。`, {
+      code: "seu_timeout",
+      status: 504,
+      retryAfter: 0,
+    })
+    const timer = setTimeout(() => {
+      timedOut = true
+      ctl.abort(err)
+    }, ms)
+    timer.unref?.()
+    const combined = signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal
+    try {
+      return await run(combined)
+    } catch (e) {
+      if (timedOut) throw err
+      throw e
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   headers(extra = {}) {
@@ -116,7 +144,8 @@ export class SeuClient {
       this.cookies = merged
       this.onCookies?.(merged)
     }
-    if (res.status === 429) throw new SeuError("ChatSEU 说请求太多（HTTP 429），过一会儿再试。", { code: "rate_limited", status: 429 })
+    if (res.status === 429)
+      throw new SeuError("ChatSEU 说请求太多（HTTP 429），过一会儿再试。", { code: "rate_limited", status: 429, retryAfter: 60 })
     if (res.status === 302 || res.status === 401)
       throw new SeuError("ChatSEU 的登录已失效，请在 magpie 里重新登录。", { code: "seu_signed_out", status: 401, signIn: true })
     // aTrust（奇安信零信任网关）拦在 ChatSEU 前面：隧道在线但这个会话没过
@@ -163,23 +192,35 @@ export class SeuClient {
         status: 413,
       })
     if (!Number.isInteger(modelCode)) throw new SeuError("没有这个模型。", { code: "model_not_found", status: 404 })
-    const res = await this.fetchImpl(ORIGIN + "/api/chat/streamchat", {
-      method: "POST",
-      headers: this.headers({ "content-type": "application/json; charset=utf-8" }),
-      body: JSON.stringify({ conversationID: "", modelCode, content: prompt, typeCode: 0, fileIds: [], enableSearch: false }),
-      redirect: "manual",
+    const res = await this.deadline(
+      (sig) =>
+        this.fetchImpl(ORIGIN + "/api/chat/streamchat", {
+          method: "POST",
+          headers: this.headers({ "content-type": "application/json; charset=utf-8" }),
+          body: JSON.stringify({ conversationID: "", modelCode, content: prompt, typeCode: 0, fileIds: [], enableSearch: false }),
+          redirect: "manual",
+          signal: sig,
+        }),
       signal,
-    })
+      this.timeouts.connect,
+      "没有收到响应",
+    )
     let messageId = await this.unwrap(res)
     if (typeof messageId !== "string" && messageId && typeof messageId === "object") messageId = messageId.messageId ?? messageId.id
     if (!messageId || typeof messageId !== "string")
       throw new SeuError("ChatSEU 没有返回 messageId。", { status: 502 })
 
-    const stream = await this.fetchImpl(ORIGIN + "/api/chat/streamchat?messageId=" + encodeURIComponent(messageId), {
-      headers: this.headers({ accept: "text/event-stream" }),
-      redirect: "manual",
+    const stream = await this.deadline(
+      (sig) =>
+        this.fetchImpl(ORIGIN + "/api/chat/streamchat?messageId=" + encodeURIComponent(messageId), {
+          headers: this.headers({ accept: "text/event-stream" }),
+          redirect: "manual",
+          signal: sig,
+        }),
       signal,
-    })
+      this.timeouts.connect,
+      "流没有开始",
+    )
     const ct = String(stream.headers?.get("content-type") ?? "")
     if (!stream.ok || !ct.includes("event-stream")) await this.unwrap(stream)
     else {
@@ -193,20 +234,26 @@ export class SeuClient {
     const a = new Assembler()
     let conversationId = ""
     try {
-      await readSSE(
-        stream,
-        (ev) => {
-          onEvent?.(ev)
-          if (ev.event === "metadata") {
-            conversationId ||= ev.id
-            return
-          }
-          if (ev.event) return
-          if (ev.data === "[DONE]") return false
-          const d = a.push(ev.data)
-          if (d.reasoning || d.content) onUpdate?.(d)
-        },
-        { signal },
+      await this.deadline(
+        (sig) =>
+          readSSE(
+            stream,
+            (ev) => {
+              onEvent?.(ev)
+              if (ev.event === "metadata") {
+                conversationId ||= ev.id
+                return
+              }
+              if (ev.event) return
+              if (ev.data === "[DONE]") return false
+              const d = a.push(ev.data)
+              if (d.reasoning || d.content) onUpdate?.(d)
+            },
+            { signal: sig },
+          ),
+        signal,
+        this.timeouts.stream,
+        "的回复流",
       )
       const last = a.flush()
       // 只有真有新内容才算一次更新：空更新会让流式层以为回复已开始，
