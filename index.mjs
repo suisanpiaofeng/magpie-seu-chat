@@ -22,6 +22,15 @@ import { flatten } from "./prompt.mjs"
 
 export const ID = "seu-chat"
 export const BASE = "https://seu-chat.invalid/v1"
+
+// estimateTokens 估算提示词 token：CJK 每字约 1 token，其余每 4 字符约
+// 1 token。旧的 length/3 把中文 4000 字报成 1334 token，agent 按这个
+// 预算会塞进远超上下文的内容。
+export function estimateTokens(s) {
+  const text = String(s ?? "")
+  const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/gu) ?? []).length
+  return cjk + Math.ceil((text.length - cjk) / 4)
+}
 // ChatSEU 的会话按空闲超时作废（Spring Boot 默认 30 分钟；实测下午的登录
 // 2 小时后已死，cookie 本身却还有 24 小时）。所以登录时写一个 25 分钟
 // 后的 expires，并提供 auth.refresh：magpie 的网关会在它到期前（最多每
@@ -43,7 +52,7 @@ function models(table) {
       name: m.name,
       limit: { context: 200000, output: 8192 },
       tool_call: true,
-      reasoning: false,
+      reasoning: true,
       attachment: false,
       modalities: { input: ["text"], output: ["text"] },
     }
@@ -290,7 +299,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           // 声明了工具才让解析器把裸 JSON（{"name","arguments"}）读成调用
           const toolNames = (Array.isArray(body.tools) ? body.tools : []).map((t) => (t?.function ?? t)?.name).filter((n) => typeof n === "string")
           const id = "chatcmpl-" + Math.random().toString(36).slice(2)
-          const promptTokens = () => Math.ceil(prompt.length / 3)
+          const promptTokens = () => estimateTokens(prompt)
           const ask = (onUpdate, sig) => askWithRenew(s, prompt, { modelCode: m.code, signal: sig, onUpdate })
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, toolNames, ask })
@@ -309,4 +318,4 @@ export default async function SeuChatProvider(input, options = {}) {
   return createPlugin({ client: input?.client, options })
 }
 
-export const _internal = { createPlugin, models, BASE, ID, cookiesOf, SeuError, MODELS, ORIGIN, CHAT_URL, MAX_PROMPT }
+export const _internal = { createPlugin, models, BASE, ID, cookiesOf, SeuError, estimateTokens, MODELS, ORIGIN, CHAT_URL, MAX_PROMPT }

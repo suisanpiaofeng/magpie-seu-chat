@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { BASE, ID, cookiesOf, createPlugin } from "./index.mjs"
+import { BASE, ID, cookiesOf, createPlugin, estimateTokens } from "./index.mjs"
 import { MAX_PROMPT, ORIGIN } from "./seu.mjs"
 import { fakeSeu } from "./testdata/fakeseu.mjs"
 
@@ -41,7 +41,7 @@ test("config 注册供应商和两个文本模型，带 tool_call", async () => 
     name: "GLM5.3-Flash",
     limit: { context: 200000, output: 8192 },
     tool_call: true,
-    reasoning: false,
+    reasoning: true,
     attachment: false,
     modalities: { input: ["text"], output: ["text"] },
   })
@@ -445,4 +445,28 @@ test("站点回了 reasoning 但没有 text：流式返回 502 错误，不是 2
   const j = await res.json()
   assert.equal(j.error.type, "seu_empty_reply")
   assert.match(j.error.message, /思考/)
+})
+
+test("estimateTokens：CJK 每字 1，其余每 4 字符 1", () => {
+  assert.equal(estimateTokens("中文测试".repeat(1000)), 4000)
+  assert.equal(estimateTokens("a".repeat(400)), 100)
+  assert.equal(estimateTokens("中a中a"), 2 + 1)
+})
+
+test("usage.prompt_tokens 用 estimateTokens 而不是 length/3", async () => {
+  const fetchImpl = async (url) => {
+    if (String(url).includes("messageId=")) {
+      const body = 'event: metadata\nid: c1\ndata: {"rounds":1}\n\ndata: 收到\n\ndata: [DONE]\n\n'
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    return new Response(JSON.stringify({ code: 0, response: "m1" }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const p = createPlugin({ client: null, fetchImpl, newId: () => "c" })
+  const loader = await p.auth.loader(async () => ({ type: "oauth", access: JSON.stringify({ cookies: { S: "1" } }) }))
+  const res = await loader.fetch("https://seu-chat.invalid/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "user", content: "中".repeat(3000) }] }),
+  })
+  const j = await res.json()
+  assert.ok(j.usage.prompt_tokens > 2000, "中文 3000 字不应被报成 1000 token")
 })
