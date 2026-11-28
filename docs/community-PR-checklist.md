@@ -1,8 +1,10 @@
 # 提交到 magpie-community/plugins 的操作清单
 
 > 2026-11-27 已提交 PR：https://github.com/magpie-community/plugins/pull/1628（分支 suisanpiaofeng/plugins:seu-chat）。合并后插件出现在 magpie 的 Plugins › Discover。独立仓库：https://github.com/suisanpiaofeng/magpie-seu-chat
+>
+> 同日 PR 分支已 rebase 到上游当前 `main`（`6b890ba9`，单 commit，27 个文件）：registry 条目追加在 `plugins` 数组末尾，`packages/seu-chat/opencode2.mjs` 与 `scripts/opencode2.mjs` 逐字节相同（blob `b9393085`）。
 
-包已按社区规范准备好，位于本项目的 `community/seu-chat/`，并通过了社区仓库的官方校验（`bun scripts/check.mjs`：registry ✓ 包加载 ✓ opencode2 字节一致 ✓）与双运行时测试（node --test 与 bun test 均 58/58）。
+包已按社区规范准备好，位于本项目的 `community/seu-chat/`，并通过了社区仓库的官方校验（`bun scripts/check.mjs`：registry ✓ 包加载 ✓ opencode2 字节一致 ✓）与双运行时测试（node --test 与 bun test 均 71/71）。
 
 ## 一次性准备
 
@@ -32,16 +34,18 @@ registry.json 新增条目（已按 `scripts/registry.mjs` 的字段校验写好
   "providers": ["seu-chat"],
   "community": true,
   "summary": {
-    "en": "ChatSEU (chatseu.seu.edu.cn), Southeast University's on-campus model chat web app, with your university SSO signed in through a browser window of its own; GLM5.3-Flash and Qwen3.8-Flash-Next, streamed, with text tool calls.",
-    "zh": "东南大学校园模型聊天网页 ChatSEU（chatseu.seu.edu.cn）：在插件自己的浏览器窗口里登录统一认证即可使用 GLM5.3-Flash 与 Qwen3.8-Flash-Next，流式输出、文本工具调用，读完即删不留历史。"
+    "en": "ChatSEU (chatseu.seu.edu.cn), Southeast University's on-campus model chat web app, with your university SSO signed in through a browser window of its own; GLM5.3-Flash and Qwen3.8-Flash-Next, streamed, with text tool calls, and the sign-in kept alive while magpie runs.",
+    "zh": "东南大学校园模型聊天网页 ChatSEU（chatseu.seu.edu.cn）：在插件自己的浏览器窗口里登录统一认证即可使用 GLM5.3-Flash 与 Qwen3.8-Flash-Next，流式输出、文本工具调用，读完即删不留历史，magpie 开着时登录保持有效。"
   }
 }
 ```
 
+> 追加到 `plugins` 数组末尾时，要跟文件自己的排版走（每条两行：`{ "package": ..., "summary": ... }`），并给上一条末尾补上逗号。上游 main 动过那一片时，补丁里的 hunk 会落不进去（整个 apply aborted）——这时就把条目原样追加到数组末尾，再按条目数与 package 名核一遍。
+
 ```sh
 # 4. 跑社区仓库的校验（需要 bun；magpie 自带：%USERPROFILE%\.cache\magpie\bun\1.4.5\magpie-bun.exe）
 bun scripts/check.mjs seu-chat          # 应输出 ✓ registry.json ✓ seu-chat
-cd packages/seu-chat && bun test        # 应 58 pass 0 fail
+cd packages/seu-chat && bun test        # 应 71 pass 0 fail
 cd ../..
 
 # 5. 提交并推送
@@ -61,7 +65,7 @@ gh pr create --title "Add ChatSEU (seu-chat): Southeast University's campus chat
 >
 > **Safety**: zero dependencies; no data leaves the machine except calls to chatseu.seu.edu.cn itself; never reads the user's everyday browser profile; never stores or fills SSO passwords; no captcha handling; does not touch the site's API-key endpoints. Protocol reverse-engineered from the site frontend on 2026-11-27 — unofficial, may break.
 >
-> **Tests**: `bun test` in the package (58 tests, node --test also passes); `scripts/check.mjs seu-chat` green. Acceptance against the live site: sign-in, `provider test`, gateway streaming and tool_calls all verified 2026-11-27.
+> **Tests**: `bun test` in the package (71 tests, node --test also passes); `scripts/check.mjs seu-chat` green. Acceptance against the live site: sign-in, `provider test`, gateway streaming and tool_calls all verified 2026-11-27.
 >
 > **New to npm**: yes — `@magpie-community/opencode-seu-chat-auth` has never been published; magpie will serve it from the dist branch until an owner publishes the first version (README, Publishing).
 

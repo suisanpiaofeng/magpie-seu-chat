@@ -65,6 +65,40 @@ test("裸 JSON：没有 arguments 不.lift（避免误伤普通 JSON 回答）",
   assert.equal(r.calls.length, 0)
 })
 
+test("裸 JSON 扁平参数：声明了工具时，除 name 外的键都是参数（glm 长上下文漂移，2026-11-28 实测）", () => {
+  const raw = '{"name": "bash", "command": "ls -la ~/Desktop/ | head -30"}'
+  const r = parse(raw, call_1, ["bash", "read"])
+  assert.equal(r.calls.length, 1)
+  assert.equal(r.calls[0].function.name, "bash")
+  assert.deepEqual(JSON.parse(r.calls[0].function.arguments), { command: "ls -la ~/Desktop/ | head -30" })
+  assert.equal(r.text, "")
+})
+
+test("裸 JSON 扁平参数：没声明工具时留在正文里", () => {
+  const raw = '{"name": "bash", "command": "ls"}'
+  const r = parse(raw, call_1, null)
+  assert.equal(r.calls.length, 0)
+  assert.equal(r.text, raw)
+})
+
+test("裸 JSON 扁平参数：name 不是声明的工具时不.lift", () => {
+  const raw = '{"name": "Alice", "score": 5}'
+  const r = parse(raw, call_1, ["bash", "read"])
+  assert.equal(r.calls.length, 0)
+})
+
+test("裸 JSON 扁平参数：多个连续调用各成一个 tool_call", () => {
+  const raw = '{"name":"bash","command":"a"}\n{"name":"read","path":"x"}'
+  const r = parse(raw, call_1, ["bash", "read"])
+  assert.deepEqual(r.calls.map((c) => c.function.name), ["bash", "read"])
+})
+
+test("裸 JSON 扁平参数：只有 name 没有别的键时不.lift", () => {
+  const raw = '{"name": "bash"}'
+  const r = parse(raw, call_1, ["bash"])
+  assert.equal(r.calls.length, 0)
+})
+
 test("heldFrom：声明工具时扣住行首的 {\"name\"；没声明时不扣", () => {
   // 调用 JSON 独占一行时，行首就被扣住（流式时不把 JSON 当正文吐出）
   const raw = '好的。\n{"name": "get_weather", "arg'

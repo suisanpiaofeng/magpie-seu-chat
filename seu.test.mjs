@@ -112,6 +112,31 @@ test("未登录：302 是 signIn expired", async () => {
   })
 })
 
+test("aTrust 网关的 307：拦下并报成 seu_atrust，不是半截 HTML 的 502", async () => {
+  const page = readFileSync(new URL("./testdata/atrust307.html", import.meta.url), "utf8")
+  const fake = fakeSeu({ post: new Response(page, { status: 307 }) })
+  const client = new SeuClient({ cookies: COOKIES, fetchImpl: fake.fetch })
+  await assert.rejects(client.ask("你好", { modelCode: 4 }), (e) => {
+    assert.equal(e.code, "seu_atrust")
+    assert.equal(e.status, 502)
+    assert.match(e.message, /aTrust/)
+    assert.doesNotMatch(e.message, /<html>/)
+    return true
+  })
+})
+
+test("其它来源的 307：保留状态码与原文摘要", async () => {
+  const fake = fakeSeu({ post: new Response("moved", { status: 307 }) })
+  const client = new SeuClient({ cookies: COOKIES, fetchImpl: fake.fetch })
+  await assert.rejects(client.ask("你好", { modelCode: 4 }), (e) => {
+    assert.equal(e.code, "seu_error")
+    assert.equal(e.status, 502)
+    assert.match(e.message, /HTTP 307/)
+    assert.match(e.message, /moved/)
+    return true
+  })
+})
+
 test("封号：200 + code 40301 是 403", async () => {
   const fake = fakeSeu({ post: { code: 40301, message: "账号已被封禁" } })
   const client = new SeuClient({ cookies: COOKIES, fetchImpl: fake.fetch })

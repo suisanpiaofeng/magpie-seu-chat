@@ -167,8 +167,20 @@ function jsonCalls(v, toolNames = null) {
   const name = String(f?.name ?? "").trim()
   if (!name) return null
   if (Array.isArray(toolNames) && toolNames.length && !toolNames.includes(name)) return null
-  const raw = f?.arguments ?? f?.parameters
-  if (raw === undefined || raw === null) return null
+  let raw = f?.arguments ?? f?.parameters
+  // glm/qwen drift: some replies write the arguments flat on the object
+  // ("{"name":"bash","command":"ls"}") with no arguments key at all —
+  // seen 2026-11-28 on a long, tool-heavy context. When tools were declared
+  // (so name is already checked against them) the rest of the object is the
+  // arguments. Without declared tools a flat read would swallow a JSON-mode
+  // answer's own fields, so it stays text there.
+  if (raw === undefined || raw === null) {
+    if (!(Array.isArray(toolNames) && toolNames.length)) return null
+    const rest = { ...f }
+    for (const k of ["name", "id", "type", "index", "tool_calls", "function"]) delete rest[k]
+    if (!Object.keys(rest).length) return null
+    raw = rest
+  }
   let args = raw
   if (typeof args === "string") {
     try { args = JSON.parse(args) } catch { return null }

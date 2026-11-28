@@ -10,8 +10,10 @@ export const ORIGIN = "https://chatseu.seu.edu.cn"
 export const CHAT_URL = ORIGIN + "/chat"
 export const LOGIN_URL =
   "https://auth.seu.edu.cn/dist/#/dist/main/login?service=" + encodeURIComponent(ORIGIN + "/api/cas/call-back?url=L2NoYXQ*")
-// 网页端的上下文比真正的 API 小得多，超了直接不发送
-export const MAX_PROMPT = 600_000
+// 网页端的上下文比真正的 API 小得多，超了直接不发送。实测站点能
+// 处理约 90 万字符（28 万 token），95 万字符回空回复；取 85 万，
+// 留 5% 余量。
+export const MAX_PROMPT = 850_000
 
 // 模型表：id → { name, code }。code 是网页发给后端的数字型号
 // （从前端 bundle 逆出：4 = GLM5.3-Flash，3 = Qwen3.8-Flash-Next），
@@ -117,6 +119,19 @@ export class SeuClient {
     if (res.status === 429) throw new SeuError("ChatSEU 说请求太多（HTTP 429），过一会儿再试。", { code: "rate_limited", status: 429 })
     if (res.status === 302 || res.status === 401)
       throw new SeuError("ChatSEU 的登录已失效，请在 magpie 里重新登录。", { code: "seu_signed_out", status: 401, signIn: true })
+    // aTrust（奇安信零信任网关）拦在 ChatSEU 前面：隧道在线但这个会话没过
+    // 应用认证时，它回 307 + 自己的页面（title aTrust 2.0）。这不是 ChatSEU
+    // 的错也不是登录失效 —— 是校园零信任客户端掉线/未认证（或请求被代理
+    // 劫到校外出口），请求根本没到 ChatSEU。报出原因，别当成可重试的 502。
+    if (res.status === 307) {
+      const peek = (await res.text()).slice(0, 2000)
+      if (/aTrust/i.test(peek))
+        throw new SeuError("校园零信任网关 aTrust 把请求拦下了（HTTP 307）：请求没到 ChatSEU。请检查：① aTrust 客户端已连接并通过认证；② 代理/Clash 对 *.seu.edu.cn 走直连。", {
+          code: "seu_atrust",
+          status: 502,
+        })
+      throw new SeuError(`ChatSEU 回复 HTTP 307：${peek.slice(0, 200)}`, { status: 502 })
+    }
     const text = await res.text()
     let json
     try {

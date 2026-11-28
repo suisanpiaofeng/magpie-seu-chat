@@ -2,7 +2,8 @@
 // OpenAI 请求压成的一条消息，发到网页自己的 streamchat 接口，SSE 回复
 // 边读边翻成 OpenAI chat completion（SSE 或整段）：没有本地服务器，
 // 没有每次请求的浏览器。登录在插件专属的浏览器窗口里由用户自己完成；
-// cookie 过期先无窗口续期一次，再不行才请用户重新登录。See README.md.
+// cookie 过期由 magpie 的 auth.refresh 续期（见下方 KEEP_ALIVE_MS 的
+// 注释），续不上才请用户重新登录。See README.md.
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { renew, profileRoot, signIn } from "./browser.mjs"
@@ -104,7 +105,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
       s = new SeuClient({
         cookies,
         fetchImpl,
-        renew: cookies && auth?.refresh ? () => browser.renew(auth.refresh, { verify }) : null,
+        renew: null,
         onCookies: (c) => {
           const stored2 = JSON.stringify({ cookies: c })
           s.writtenCredential = stored2
@@ -128,9 +129,11 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     return { key, s }
   }
 
-  // askWithRenew 在登录被拒时先用保留的 profile 无窗口续期一次（浏览器
-  // 自己续 cookie），续上就重试；再不行把账号标记给 magpie。
-  // 实测（2026-11-27）：请求超过站点上限（约 90 万字符 / 28 万 token，
+  // askWithRenew 在登录被拒时把账号标记给 magpie（signIn: "expired"），
+  // magpie 随后调 auth.refresh 续期；续不上就请用户重新登录。
+  // 实测（2026-11-27）：CAS 票据关窗即清，无窗口重开浏览器自动续期
+  // 不可行，所以这里不再试那条路。
+  // 另一实测：请求超过站点上限（约 90 万字符 / 28 万 token，
   // 两个模型一致）时，站点不报错，回一个空回复。把它改回 413，magpie
   // 才会告诉 agent 「prompt is too long」去压缩对话，而不是拿到空回答。
   const askWithRenew = async (s, prompt, opts) => {
@@ -146,13 +149,6 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     try {
       return await run()
     } catch (e) {
-      if (e?.signIn && s.cookies && s.renew) {
-        const c = await s.renew().catch(() => null)
-        if (c && Object.keys(c).length) {
-          s.cookies = c
-          return await run()
-        }
-      }
       if (e?.signIn) throw Object.assign(new Error(e.message), { signIn: "expired" })
       throw e
     }
