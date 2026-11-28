@@ -139,11 +139,15 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
   const askWithRenew = async (s, prompt, opts) => {
     const run = () =>
       s.ask(prompt, opts).then((r) => {
-        if (r && !r.text && !r.reasoning)
-          throw new SeuError("ChatSEU 返回了空回复：请求可能超过它能处理的长度（prompt is too long），请压缩对话后重试。", {
-            code: "context_length_exceeded",
-            status: 413,
-          })
+        if (r && !String(r.text ?? "").trim()) {
+          const thought = String(r.reasoning ?? "").trim()
+          throw new SeuError(
+            thought
+              ? "ChatSEU 的模型只输出了思考过程，没有给出回答，请重试。"
+              : "ChatSEU 返回了空回复：请求可能超过它能处理的长度（prompt is too long），请压缩对话后重试。",
+            { code: thought ? "seu_empty_reply" : "context_length_exceeded", status: thought ? 502 : 413 },
+          )
+        }
         return r
       })
     try {

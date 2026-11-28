@@ -86,12 +86,16 @@ export async function sse({ id, model, ask, signal, promptTokens = () => 0, newI
   ;(async () => {
     try {
       const final = await ask((r) => {
-        begun = true
-        onFirst()
         deltas(st.update(r))
+        // reasoning 不算「回答已开始」——只有正文开始吐出才算。否则一个
+        // 只有思考没有正文的回复会先以 200 开始流，agent 把它当完整回复。
+        if (r.content || r.text) {
+          begun = true
+          onFirst()
+        }
       }, both)
       begun = true
-      deltas(st.update(final))
+      onFirst()
       const { content, calls, unreadable } = st.finish(final, newId)
       if (unreadable.length) {
         push(enc.encode("data: " + JSON.stringify({ error: { message: UNREADABLE, type: "seu_unreadable_call" } }) + "\n\n"))

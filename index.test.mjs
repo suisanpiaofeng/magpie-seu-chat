@@ -428,3 +428,21 @@ test("站点回空回复（实测：超过约 90 万字符时）→ 413 prompt i
   const r2 = await loader.fetch(BASE + "/chat/completions", { method: "POST", headers: {}, body: JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "user", content: "hi" }], stream: true }) })
   assert.equal(r2.status, 413)
 })
+
+test("站点回了 reasoning 但没有 text：流式返回 502 错误，不是 200 完整回复", async () => {
+  const sseBody = 'event: metadata\nid: c9\ndata: {"rounds":1}\n\ndata: <思考内容>让我想想</思考内容>\n\ndata: [DONE]\n\n'
+  const fetchImpl = async (url) =>
+    String(url).includes("messageId=")
+      ? new Response(sseBody, { status: 200, headers: { "content-type": "text/event-stream" } })
+      : new Response(JSON.stringify({ code: 0, response: "m1" }), { status: 200, headers: { "content-type": "application/json" } })
+  const p = createPlugin({ client: null, fetchImpl, newId: () => "call_x" })
+  const loader = await p.auth.loader(async () => ({ type: "oauth", access: JSON.stringify({ cookies: { S: "1" } }) }))
+  const res = await loader.fetch("https://seu-chat.invalid/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "glm-5.3-flash", stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(res.status, 502)
+  const j = await res.json()
+  assert.equal(j.error.type, "seu_empty_reply")
+  assert.match(j.error.message, /思考/)
+})
