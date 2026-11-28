@@ -1,6 +1,9 @@
 // What the plugin answers: an OpenAI chat completion, streamed as SSE or
 // whole, built from the reads of ChatSEU's reply.
 import { heldFrom, parse } from "./prompt.mjs"
+import { SeuError } from "./seu.mjs"
+
+const UNREADABLE = "ChatSEU 把工具调用写成了读不出的形状（可能是被截断），已放弃本次回复，请重试。"
 
 const enc = new TextEncoder()
 
@@ -41,7 +44,7 @@ export class Streamer {
     const shown = this.text.slice(0, this.shown)
     let content = p.raw.startsWith(shown) ? p.raw.slice(shown.length) : ""
     if (p.calls.length) content = content.replace(/```[a-z]*\s*```/gi, "").trim() ? content.replace(/```[a-z]*\s*```/gi, "").trimEnd() : ""
-    return { content, calls: p.calls }
+    return { content, calls: p.calls, unreadable: p.unreadable ?? [] }
   }
 }
 
@@ -89,12 +92,17 @@ export async function sse({ id, model, ask, signal, promptTokens = () => 0, newI
       }, both)
       begun = true
       deltas(st.update(final))
-      const { content, calls } = st.finish(final, newId)
-      if (content) push(chunk(id, model, { content }))
-      if (calls.length) push(chunk(id, model, { tool_calls: calls.map((x, index) => ({ index, id: x.id, type: "function", function: x.function })) }))
-      push(chunk(id, model, {}, calls.length ? "tool_calls" : "stop"))
-      push(chunk(id, model, {}, null, { choices: [], usage: usage(promptTokens(final), final.text, final.reasoning) }))
-      push(enc.encode("data: [DONE]\n\n"))
+      const { content, calls, unreadable } = st.finish(final, newId)
+      if (unreadable.length) {
+        push(enc.encode("data: " + JSON.stringify({ error: { message: UNREADABLE, type: "seu_unreadable_call" } }) + "\n\n"))
+        push(enc.encode("data: [DONE]\n\n"))
+      } else {
+        if (content) push(chunk(id, model, { content }))
+        if (calls.length) push(chunk(id, model, { tool_calls: calls.map((x, index) => ({ index, id: x.id, type: "function", function: x.function })) }))
+        push(chunk(id, model, {}, calls.length ? "tool_calls" : "stop"))
+        push(chunk(id, model, {}, null, { choices: [], usage: usage(promptTokens(final), final.text, final.reasoning) }))
+        push(enc.encode("data: [DONE]\n\n"))
+      }
     } catch (e) {
       failure = e
       if (begun && !both.aborted) push(enc.encode("data: " + JSON.stringify({ error: { message: String(e?.message ?? e), type: e?.code ?? "seu_error" } }) + "\n\n"))
@@ -120,7 +128,8 @@ export async function sse({ id, model, ask, signal, promptTokens = () => 0, newI
 }
 
 export function completion({ id, model, final, promptTokens, newId, toolNames }) {
-  const { text, calls } = parse(final.text ?? "", newId, toolNames)
+  const { text, calls, unreadable } = parse(final.text ?? "", newId, toolNames)
+  if (unreadable.length) throw new SeuError(UNREADABLE, { code: "seu_unreadable_call", status: 502 })
   const message = { role: "assistant", content: text || (calls.length ? null : "") }
   if (final.reasoning) message.reasoning_content = final.reasoning
   if (calls.length) message.tool_calls = calls
