@@ -83,6 +83,25 @@ function choice(body, names) {
   return {}
 }
 
+// splitStatus 把 pi 的 bash/powershell 工具追加在结果末尾的状态行提出来：
+// 「Command exited with code N」「Command timed out after N seconds[. The
+// shell exited with code K after …]」「Command aborted」。OpenAI 的 tool
+// 消息不带 isError，模型此前只看到裸输出，把「python 是 Windows 商店假
+// shim（exit 9009）」当成引号写错重试了两次（2026-11-28 真机）。只认末尾
+// 那一行，正文里同句式不算；超时那句的后半解释留在正文里。返回 null
+// 表示没有状态行。
+const STATUS_TAIL = /\n?\s*Command (exited with code (-?\d+)|timed out after (\d+) seconds(\.[^\n]*)?|aborted)\s*$/
+export function splitStatus(content) {
+  const text = String(content ?? "")
+  const m = STATUS_TAIL.exec(text)
+  if (!m) return null
+  const body = text.slice(0, m.index).replace(/\s+$/, "")
+  const status = m[2] ? `exit code ${m[2]}` : m[3] ? `timed out after ${m[3]} seconds` : "aborted"
+  // 超时句后半（「The shell exited with code 1 after …」）是解释，留在正文
+  const rest = m[4] ? m[4].slice(1).trim() : ""
+  return { text: rest ? (body ? body + "\n" : "") + rest : body, status }
+}
+
 // flatten writes an OpenAI chat request as one message.
 export function flatten(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
@@ -121,7 +140,9 @@ export function flatten(body) {
       if (parts.length) turns.push("[assistant]\n" + parts.join("\n"))
     } else if (m.role === "tool" || m.role === "function") {
       const n = m.name ?? names.get(m.tool_call_id)
-      turns.push(`[tool result${n ? " of " + n : ""}]\n` + partText(m.content))
+      // 失败状态进标题（[tool result of bash — exit code 9009]），正文不再重复
+      const { text, status } = splitStatus(partText(m.content)) ?? {}
+      turns.push(`[tool result${n ? " of " + n : ""}${status ? " — " + status : ""}]\n` + (text ?? partText(m.content)))
     }
   }
   out.push("# Conversation so far\n\n" + turns.join("\n\n"))

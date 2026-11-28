@@ -53,6 +53,7 @@ magpie provider test seu-chat              # 验证
 - **报错 `seu_unreadable_call`**：模型把工具调用写成了插件读不出的形状（多半是被截断），插件放弃了这次回复让网关重试。连续出现请反馈复现对话。
 - **报错 `seu_timeout` / `seu_stream_stalled`**：站点 30 秒没回响应头，或回复流 2 分钟没有新内容。重试几次；持续出现说明站点在维护或网络不通。
 - **只有思考、没有正文**：这类回复会以 502 返回让 agent 重试，不会被当成一次完整回答（否则 Claude Code / Codex 会直接停下）。
+- **agent 连着两次重试同一条失败命令**：发往模型的工具结果标题现在带状态（`[tool result of bash — exit code 9009]`、`— timed out after 120 seconds`、`— aborted`），模型应能一眼看出命令没跑成。`9009` 是 Windows 没装 Python、`python` 命中商店假 shim 的典型退出码——装 Python 或改用 `py`。
 
 ## 开发
 

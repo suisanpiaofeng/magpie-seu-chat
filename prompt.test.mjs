@@ -190,6 +190,37 @@ test("flatten：孤儿 tool 结果（没有对应调用）照常落成文本，�
   assert.ok(p.includes("[tool result]\n42"))
 })
 
+test("flatten：pi 的失败结果把退出码提到标题里，模型一眼看出命令没跑成（2026-11-28 真机 exit 9009）", () => {
+  // pi 的 bash 工具在非零退出时把状态行追加在内容末尾；OpenAI tool
+  // 消息不带 isError，模型此前只看到裸输出，连试两次同一命令
+  const body = {
+    messages: [
+      { role: "user", content: "x" },
+      { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"python -c 'print(1)'\"}" } }] },
+      { role: "tool", tool_call_id: "c1", content: "Python was not found; run without arguments to install from the Microsoft Store…\n\nCommand exited with code 9009" },
+    ],
+    tools: [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }],
+  }
+  const p = flatten(body)
+  assert.ok(p.includes("[tool result of bash — exit code 9009]\n"), p)
+  assert.ok(!p.includes("Command exited with code"), "状态行不重复出现")
+})
+
+test("flatten：超时与中止同样进标题；成功的工具结果标题不带状态", () => {
+  const mk = (content) => flatten({ messages: [{ role: "user", content: "x" }, { role: "assistant", tool_calls: [{ id: "c", type: "function", function: { name: "bash", arguments: "{}" } }] }, { role: "tool", tool_call_id: "c", content }] })
+  assert.ok(mk("partial\n\nCommand timed out after 120 seconds").includes("[tool result of bash — timed out after 120 seconds]"))
+  // pi 超时句的后半（后台进程仍在写）是解释，留在正文
+  const long = mk("partial\n\nCommand timed out after 30 seconds. The shell exited with code 1 after 30 seconds, but background processes it started kept writing output until the timeout.")
+  assert.ok(long.includes("[tool result of bash — timed out after 30 seconds]\npartial\nThe shell exited with code 1 after 30 seconds, but background processes it started kept writing output until the timeout."), long)
+  assert.ok(mk("partial\n\nCommand aborted").includes("[tool result of bash — aborted]"))
+  assert.ok(mk("all good").includes("[tool result of bash]\nall good"))
+})
+
+test("flatten：正文里出现同句式不算状态行（只有末尾那一行算）", () => {
+  const p = flatten({ messages: [{ role: "user", content: "x" }, { role: "tool", tool_call_id: "c", content: "echo 'Command exited with code 1'\nCommand exited with code 1" }] })
+  assert.ok(p.includes("[tool result — exit code 1]\necho 'Command exited with code 1'"), p)
+})
+
 test("flatten：tool_choice 指定的工具名也按大小写不敏感匹配", () => {
   const body = { messages: [{ role: "user", content: "x" }], tools: [{ function: { name: "bash", parameters: { type: "object" } } }], tool_choice: { type: "function", function: { name: "Bash" } } }
   assert.ok(flatten(body).includes("You must call the tool bash now."))
