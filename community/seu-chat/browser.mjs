@@ -146,6 +146,10 @@ export async function open(profile, url, { headless = false, browser = findBrows
       const r = await cdp(port, "Storage.getCookies")
       return seuCookies(r?.cookies)
     },
+    async urls() {
+      const v = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json())
+      return (Array.isArray(v) ? v : []).filter((t) => t?.type === "page" && typeof t.url === "string").map((t) => t.url)
+    },
     async close() {
       if (!exited) {
         try { child.kill("SIGTERM") } catch {}
@@ -162,7 +166,7 @@ export async function open(profile, url, { headless = false, browser = findBrows
 // signIn opens the window and waits (up to timeout) for the user to sign
 // in — verify(cookies) 是判断（读回 userInfo）——then answers the cookies.
 // It answers null when the window was closed or the time ran out.
-export async function signIn(profile, { verify, timeout = 5 * 60_000, poll = 1000, settle = 2500, opener = open } = {}) {
+export async function signIn(profile, { verify, timeout = 5 * 60_000, poll = 1000, settle = 2500, opener = open, stuckMs = 20_000, sleep: nap = sleep, now = Date.now, onProgress } = {}) {
   const b = await opener(profile, LOGIN_URL)
   try {
     const ok = async (c) => {
@@ -173,17 +177,39 @@ export async function signIn(profile, { verify, timeout = 5 * 60_000, poll = 100
         return false
       }
     }
-    const end = Date.now() + timeout
-    while (Date.now() < end && !b.exited) {
+    const t0 = now()
+    const end = t0 + timeout
+    const outsideSince = new Map()
+    while (now() < end && !b.exited) {
+      // 窗口停在站外（不是 seu.edu.cn）超过 stuckMs：多半是网络/代理把
+      // 登录页劫走了，早点报错，别让用户白等 5 分钟。
+      const urls = typeof b.urls === "function" ? await b.urls().catch(() => []) : []
+      const hosts = urls.map((u) => {
+        try { return new URL(u).hostname } catch { return "" }
+      }).filter(Boolean)
+      const outside = hosts.length && hosts.every((h) => h !== "chatseu.seu.edu.cn" && !h.endsWith(".seu.edu.cn"))
+      for (const h of hosts) {
+        const isSeu = h === "chatseu.seu.edu.cn" || h.endsWith(".seu.edu.cn")
+        if (!isSeu) {
+          if (!outsideSince.has(h)) outsideSince.set(h, now())
+        } else outsideSince.delete(h)
+      }
+      if (outside) {
+        const stuck = [...outsideSince.entries()].sort((a, z) => a[1] - z[1])[0]
+        if (stuck && now() - stuck[1] >= stuckMs) {
+          onProgress?.(`浏览器停在站外（${stuck[0]}），没有到达 ChatSEU`)
+          return null
+        }
+      } else outsideSince.clear()
       const c = await b.cookies().catch(() => null)
       if (await ok(c)) {
         // let the redirect back to chatseu.seu.edu.cn finish, so the
         // cookies it sets are in the jar too
-        await sleep(settle)
+        await nap(settle)
         const again = (await b.cookies().catch(() => null)) ?? c
         return (await ok(again)) ? again : c
       }
-      await sleep(poll)
+      await nap(poll)
     }
     return null
   } finally {

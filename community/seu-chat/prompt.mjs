@@ -39,13 +39,24 @@ function callText(c) {
   return OPEN + JSON.stringify({ name: f?.name, arguments: args }) + CLOSE
 }
 
+// normalizeName 把模型写的工具名对到客户端声明的那个上：大小写与
+// 标点不敏感（Read → read），`functions.` / `tools.` 前缀剥掉；对不上
+// 返回 null（没声明工具时一律 null）。
+export function normalizeName(name, toolNames) {
+  const n = String(name ?? "").trim().replace(/^(functions|tools)\./, "")
+  if (!Array.isArray(toolNames) || !toolNames.length) return null
+  const key = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "")
+  return toolNames.find((t) => key(t) === key(n)) ?? null
+}
+
 // choice reads tool_choice into what the prompt asks of the model.
 function choice(body, names) {
   const c = body.tool_choice
   if (c === "none") return { off: true }
   if (c === "required") return { must: true }
   const name = c?.function?.name ?? c?.name
-  if (name && names.includes(name)) return { must: true, only: name }
+  const only = normalizeName(name, names)
+  if (only) return { must: true, only }
   return {}
 }
 
@@ -95,33 +106,19 @@ export function flatten(body) {
   return out.join("\n\n")
 }
 
-// plugins#1114 (qoder's #1113): a reply may write its calls as one JSON
-// object in OpenAI's own wire shape, {"tool_calls":[{"name","arguments"}]},
-// and ChatSEU's own models (GLM5.3-Flash, Qwen3.8-Flash-Next, measured
-// 2026-11-27, 8/8) write one bare call, {"name","arguments"}, instead.
-// Both are told apart from text by where they start: a line of its own whose
-// object opens with the "tool_calls" key — or, only when the client declared
-// tools whose names are given, the "name" key — outside code.
+// 2026-11-28：模型把工具调用写成各种漂移形状 —— 句中直接跟裸 JSON、
+// ```json 围栏、JSON 数组、尾逗号、大小写漂移（Read）、工具名带
+// functions. 前缀、参数平铺在对象上。声明了工具时按名字白名单抬升；
+// 没声明工具时裸 JSON 的 {"name"...} 留在正文（JSON-mode 的回答）。
 const JSON_KEY = '{"tool_calls"'
 const NAME_KEY = '{"name"'
-const JSON_AT = /(^|\n)[ \t]*\{\s*"(tool_calls|name)"\s*:/g
+const JSON_HEAD = /^\{\s*"(tool_calls|name)"\s*:/
+const ARRAY_HEAD = /^\[\s*\{\s*"(tool_calls|name)"\s*:/
+const NAME_HEAD = /^\{\s*"name"\s*:\s*"([^"]+)"/
 
-// inCode says whether at is inside a ``` fence
+// inCode says whether at is inside a ``` fence. 保留给 heldFrom 的尾部
+// 检测：围栏里的普通文本不该被当成调用开头扣住。
 const inCode = (text, at) => (text.slice(0, at).match(/```/g)?.length ?? 0) % 2 === 1
-
-// jsonStarts are where each such object's "{" is, outside code. A bare
-// {"name"… object only counts when toolNames came along (the client
-// declared tools); a JSON-mode answer's own {"name": … stays text.
-function jsonStarts(text, toolNames = null) {
-  const out = []
-  for (const m of text.matchAll(JSON_AT)) {
-    const nameShaped = m[2] === "name"
-    if (nameShaped && !(Array.isArray(toolNames) && toolNames.length)) continue
-    const at = text.indexOf("{", m.index)
-    if (!inCode(text, at)) out.push(at)
-  }
-  return out
-}
 
 // jsonEnd is where the JSON value at the start of v ends, -1 while it is
 // not whole yet
@@ -142,41 +139,33 @@ function jsonEnd(v) {
   return -1
 }
 
-// jsonCalls reads a whole {"tool_calls": […]} object as its calls, or one
-// bare {"name", "arguments"} object as that call — or null when it isn't
-// one the plugin can read whole (it stays text). A bare {"name" object is
-// only a call when the client declared tools and name is one of them.
-function jsonCalls(v, toolNames = null) {
-  let f
-  try { f = JSON.parse(v) } catch { return null }
-  const list = f?.tool_calls
-  if (Array.isArray(list) && list.length) {
-    const calls = []
-    for (const e of list) {
-      const fn = e?.function ?? e
-      let args = fn?.arguments ?? {}
-      if (typeof args === "string") {
-        try { args = JSON.parse(args) } catch { return null }
-      }
-      const name = String(fn?.name ?? "").trim()
-      if (!name || !args || typeof args !== "object" || Array.isArray(args)) return null
-      calls.push({ name, arguments: JSON.stringify(args) })
-    }
-    return calls
+// candidateStarts 返回 text 里所有「像调用」的 JSON 起点（{ 或 [ 开头，
+// 第一个键是 name / tool_calls）。裸 {"name"...} 只在声明了工具时算。
+function candidateStarts(text, toolNames) {
+  const out = []
+  for (let k = 0; k < text.length; k++) {
+    if (text[k] !== "{" && text[k] !== "[") continue
+    const v = text.slice(k)
+    const m = JSON_HEAD.exec(v) ?? ARRAY_HEAD.exec(v)
+    if (!m) continue
+    if (m[1] === "name" && !(Array.isArray(toolNames) && toolNames.length)) continue
+    out.push(k)
   }
-  const name = String(f?.name ?? "").trim()
+  return out
+}
+
+// callFrom 把一个对象读成 {name, arguments}。name 走白名单；arguments
+// 缺失且声明了工具时把其余键当参数（glm 的扁平漂移）；参数可以是字符串
+// 化的 JSON。checkNames=false 用于 {"tool_calls":[…]}（无条件认）。
+function callFrom(v, toolNames, { checkNames = true } = {}) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null
+  const rawName = v.name ?? v.function?.name ?? v.tool ?? v.function?.tool
+  const name = checkNames ? normalizeName(rawName, toolNames) : String(rawName ?? "").trim()
   if (!name) return null
-  if (Array.isArray(toolNames) && toolNames.length && !toolNames.includes(name)) return null
-  let raw = f?.arguments ?? f?.parameters
-  // glm/qwen drift: some replies write the arguments flat on the object
-  // ("{"name":"bash","command":"ls"}") with no arguments key at all —
-  // seen 2026-11-28 on a long, tool-heavy context. When tools were declared
-  // (so name is already checked against them) the rest of the object is the
-  // arguments. Without declared tools a flat read would swallow a JSON-mode
-  // answer's own fields, so it stays text there.
-  if (raw === undefined || raw === null) {
+  let raw = v.arguments ?? v.parameters ?? v.input ?? v.args ?? v.function?.arguments
+  if (raw == null) {
     if (!(Array.isArray(toolNames) && toolNames.length)) return null
-    const rest = { ...f }
+    const rest = { ...v }
     for (const k of ["name", "id", "type", "index", "tool_calls", "function"]) delete rest[k]
     if (!Object.keys(rest).length) return null
     raw = rest
@@ -186,38 +175,106 @@ function jsonCalls(v, toolNames = null) {
     try { args = JSON.parse(args) } catch { return null }
   }
   if (!args || typeof args !== "object" || Array.isArray(args)) return null
-  return [{ name, arguments: JSON.stringify(args) }]
+  return { name, arguments: JSON.stringify(args) }
+}
+
+// jsonCalls 读一个完整的 JSON 值：tool_calls 数组、调用数组、或单个
+// {"name",…} 对象。JSON 解析失败时去掉尾逗号再试一次。
+function jsonCalls(v, toolNames = null) {
+  let f
+  try { f = JSON.parse(v) } catch {
+    try { f = JSON.parse(v.replace(/,\s*([}\]])/g, "$1")) } catch { return null }
+  }
+  if (Array.isArray(f)) {
+    const calls = f.map((x) => callFrom(x, toolNames)).filter(Boolean)
+    return calls.length ? calls : null
+  }
+  const list = f?.tool_calls
+  if (Array.isArray(list) && list.length) {
+    const calls = list.map((e) => callFrom(e?.function ?? e, toolNames, { checkNames: false })).filter(Boolean)
+    return calls.length ? calls : null
+  }
+  const one = callFrom(f, toolNames)
+  return one ? [one] : null
+}
+
+function looksDeclared(slice, toolNames) {
+  const m = NAME_HEAD.exec(slice)
+  return !!(m && normalizeName(m[1], toolNames))
+}
+
+// liftCalls 把 text 里所有「像调用」的片段抬升。分两阶段：
+// 1) <tool_call>…</tool_call> 块（含无闭合标签的函数语法 name({…})）；
+// 2) 散落在正文里的 JSON（行首、句中、围栏里、数组）。
+// 读得出的进 calls，读不出但有调用意图的（JSON 截断）进 unreadable；
+// 两者都从 rest 里去掉，让流式层据此报错而不是把半截 JSON 当正文。
+export function liftCalls(text, toolNames = null) {
+  const calls = []
+  const unreadable = []
+  let rest = ""
+  let i = 0
+  // 阶段 1：<tool_call> 块。读不出的保持原状留在正文（历史行为：流式
+  // 被截断的函数语法文字不丢）。
+  while (i < text.length) {
+    const at = text.indexOf(OPEN, i)
+    if (at < 0) { rest += text.slice(i); break }
+    rest += text.slice(i, at)
+    const end = text.indexOf(CLOSE, at + OPEN.length)
+    const raw = text.slice(at + OPEN.length, end < 0 ? text.length : end)
+    const call = parseCall(raw)
+    if (call) calls.push(call)
+    else rest += text.slice(at, end < 0 ? text.length : end + CLOSE.length)
+    i = end < 0 ? text.length : end + CLOSE.length
+  }
+  // 阶段 2：rest 里的 JSON 候选，从后往前处理（位置不失效）。
+  const candidates = []
+  for (const k of candidateStarts(rest, toolNames)) {
+    if (candidates.length && k < candidates[candidates.length - 1].end) continue // 嵌套，跳过
+    const v = rest.slice(k)
+    const endRel = jsonEnd(v)
+    candidates.push({ at: k, end: endRel < 0 ? rest.length : k + endRel, incomplete: endRel < 0 })
+  }
+  for (const cand of candidates.reverse()) {
+    const slice = rest.slice(cand.at, cand.end)
+    const got = cand.incomplete ? null : jsonCalls(slice, toolNames)
+    if (got && got.length) {
+      calls.unshift(...got)
+      rest = rest.slice(0, cand.at) + rest.slice(cand.end)
+    } else if (cand.incomplete && looksDeclared(slice, toolNames)) {
+      unreadable.push({ at: cand.at, raw: slice })
+      rest = rest.slice(0, cand.at) + rest.slice(cand.end)
+    }
+  }
+  // 围栏里只剩调用、被抬升空了：空围栏也不当正文。
+  const cleaned = calls.length ? rest.replace(/```[a-z]*\s*```/gi, "") : rest
+  return { rest: cleaned, calls, unreadable }
 }
 
 // heldFrom is where text stops being safe to show while it streams: the
-// first <tool_call>, {"tool_calls" line or — when tools were declared —
-// {"name" line, or a tail that could be the start of one.
+// first <tool_call>, the first call-shaped JSON, or a tail that could be
+// the start of one (so a drifting call is never shown as prose).
 export function heldFrom(text, toolNames = null) {
   let at = text.indexOf(OPEN)
   const keys = [JSON_KEY, ...(Array.isArray(toolNames) && toolNames.length ? [NAME_KEY] : [])]
-  let j
-  for (const start of jsonStarts(text, toolNames)) {
-    if (j === undefined || start < j) j = start
+  for (const start of candidateStarts(text, toolNames)) {
+    if (at < 0 || start < at) at = start
   }
-  if (j !== undefined && (at < 0 || j < at)) at = text.lastIndexOf("\n", j) + 1
   if (at >= 0) return at
-  const nl = text.lastIndexOf("\n")
-  const line = text.slice(nl + 1)
-  const bare = line.replace(/\s+/g, "")
-  if (bare && keys.some((k) => k.startsWith(bare)) && !inCode(text, nl + 1)) return nl + 1
-  let held = keys
-  for (let n = Math.min(OPEN.length - 1, text.length); n > 0; n--) if (OPEN.startsWith(text.slice(-n))) return text.length - n
-  for (let n = Math.min(Math.max(...held.map((k) => k.length)) - 1, text.length); n > 0; n--) {
-    if (held.some((k) => k.startsWith(text.slice(-n)))) return text.length - n
+  // 尾部：可能是调用 JSON 的开头（含句中，如「好的：{"nam）。扣住它，
+  // 让 finish 的 parse 决定是调用还是正文。
+  const line = text.slice(text.lastIndexOf("\n") + 1)
+  for (let n = Math.min(Math.max(...keys.map((k) => k.length)), line.length); n > 0; n--) {
+    const tail = line.slice(-n).replace(/\s+/g, "")
+    if (tail && keys.some((k) => k.startsWith(tail)) && !inCode(text, text.length - n)) return text.length - n
   }
+  for (let n = Math.min(OPEN.length - 1, text.length); n > 0; n--) if (OPEN.startsWith(text.slice(-n))) return text.length - n
   return text.length
 }
 
 // parseCall reads what a <tool_call> block holds: {"name","arguments"}
-// JSON — or, as GLM writes it on its own (glm-5.3-flash on ChatSEU, a long
-// context, 2026-11-27), function-call syntax: ask_question({"questions":
-// [...]}) , with the closing tag left off. There name is what precedes the
-// "(" and the arguments are the object it opens, read to the object's end.
+// JSON — or GLM's own function-call syntax ask_question({...}), with the
+// closing tag left off. The block is the format the plugin itself asks
+// for, so it is read without a name whitelist.
 function parseCall(raw) {
   let s = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim()
   const fn = s.match(/^([A-Za-z_][\w.-]*)\s*\(/)
@@ -244,36 +301,14 @@ function parseCall(raw) {
 
 // parse splits a finished reply into its text and tool calls. A block that
 // isn't a call it can read stays in the text, so nothing the model wrote is
-// lost. An unclosed last block is read to the end. toolNames (the names of
-// the tools the client declared) lets a bare {"name", "arguments"} object
-// be read as that call.
+// lost. `unreadable` holds call-shaped fragments that could not be read,
+// for the stream layer to end with an error instead of leaking half JSON.
 export function parse(text, newId = () => "call_" + Math.random().toString(36).slice(2, 14), toolNames = null) {
-  const calls = []
-  const lifted = []
-  let rest = ""
-  let i = 0
-  while (i < text.length) {
-    const at = text.indexOf(OPEN, i)
-    if (at < 0) { rest += text.slice(i); break }
-    rest += text.slice(i, at)
-    const end = text.indexOf(CLOSE, at + OPEN.length)
-    const raw = text.slice(at + OPEN.length, end < 0 ? text.length : end)
-    const call = parseCall(raw)
-    if (call) calls.push({ id: newId(), type: "function", function: call })
-    else rest += text.slice(at, end < 0 ? text.length : end + CLOSE.length)
-    i = end < 0 ? text.length : end + CLOSE.length
+  const { rest, calls, unreadable } = liftCalls(text, toolNames)
+  return {
+    text: calls.length ? rest.trim() : rest,
+    calls: calls.map((c) => ({ id: newId(), type: "function", function: c })),
+    raw: rest,
+    unreadable,
   }
-  // a whole {"tool_calls":[…]} object — or a bare {"name","arguments"} one
-  // when tools were declared — on a line of its own is its calls
-  for (const at of jsonStarts(rest, toolNames).reverse()) {
-    const end = jsonEnd(rest.slice(at))
-    const got = end < 0 ? null : jsonCalls(rest.slice(at, at + end), toolNames)
-    if (!got) continue
-    lifted.unshift(...got)
-    rest = rest.slice(0, at) + rest.slice(at + end)
-  }
-  for (const c of lifted) calls.push({ id: newId(), type: "function", function: c })
-  // fences left empty around a call (```xml … ```) are not text
-  const cleaned = calls.length ? rest.replace(/```[a-z]*\s*```/gi, "") : rest
-  return { text: calls.length ? cleaned.trim() : rest, calls, raw: rest }
 }

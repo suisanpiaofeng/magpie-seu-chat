@@ -112,3 +112,26 @@ test("renew：profile 不存在返回 null，存在时无头打开并验证", as
   assert.equal(opened[0].opts.headless, true)
   rmSync(dir, { recursive: true, force: true })
 })
+
+test("signIn：窗口停在站外域名超过 stuckMs → 提前返回 null，不空等 5 分钟", async () => {
+  let t = 0
+  const opener = async () => ({
+    exited: false,
+    cookies: async () => ({}),
+    urls: async () => ["https://example.org/login"],
+    close: async () => {},
+  })
+  const progress = []
+  const r = await signIn("/nonexistent", {
+    verify: async () => false,
+    opener,
+    stuckMs: 1000,
+    timeout: 60_000,
+    poll: 100,
+    sleep: async (ms) => { t += ms },
+    now: () => t,
+    onProgress: (msg) => progress.push(msg),
+  })
+  assert.equal(r, null)
+  assert.ok(progress.some((m) => m.includes("example.org")), "报出停在哪")
+})

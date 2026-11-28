@@ -241,3 +241,60 @@ test("真实录制的回复能完整解析", async (t) => {
   assert.ok(!r.text.includes("<思考内容>"))
   assert.equal(r.conversationId, "0d3e8751-7405-4bdb-8555-df3b40948f82")
 })
+
+test("aTrust 307 在 SSE 步也报 seu_atrust", async () => {
+  const page = readFileSync(new URL("./testdata/atrust307.html", import.meta.url), "utf8")
+  const fetchImpl = async (url) =>
+    String(url).includes("messageId=")
+      ? new Response(page, { status: 307 })
+      : new Response(JSON.stringify({ code: 0, response: "m1" }), { status: 200, headers: { "content-type": "application/json" } })
+  const client = new SeuClient({ cookies: COOKIES, fetchImpl })
+  await assert.rejects(client.ask("你好", { modelCode: 4 }), (e) => {
+    assert.equal(e.code, "seu_atrust")
+    return true
+  })
+})
+
+test("响应头迟迟不来：connect 超时后抛 seu_timeout（504），不是无限等", async () => {
+  const slow = (url, init) => new Promise((_, rej) => init.signal.addEventListener("abort", () => rej(init.signal.reason)))
+  const client = new SeuClient({ cookies: COOKIES, fetchImpl: slow, timeouts: { connect: 80, stream: 1000 } })
+  const t0 = Date.now()
+  await assert.rejects(client.ask("你好", { modelCode: 4 }), (e) => {
+    assert.equal(e.code, "seu_timeout")
+    assert.equal(e.status, 504)
+    assert.equal(e.retryAfter, 0)
+    return true
+  })
+  assert.ok(Date.now() - t0 < 1000)
+})
+
+test("SSE 流中途停止发事件：stream 总超时后抛 seu_timeout", async () => {
+  const stalled = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("event: metadata\nid: c1\ndata: {}\n\n")) } })
+  const fetchImpl = async (url) =>
+    String(url).includes("messageId=")
+      ? new Response(stalled, { status: 200, headers: { "content-type": "text/event-stream" } })
+      : new Response(JSON.stringify({ code: 0, response: "m1" }), { status: 200, headers: { "content-type": "application/json" } })
+  const client = new SeuClient({ cookies: COOKIES, fetchImpl, timeouts: { connect: 1000, stream: 150 } })
+  await assert.rejects(client.ask("你好", { modelCode: 4 }), (e) => {
+    assert.equal(e.code, "seu_timeout")
+    return true
+  })
+})
+
+test("429 带 retryAfter: 60", async () => {
+  const fake = fakeSeu({ post: new Response("", { status: 429 }) })
+  const client = new SeuClient({ cookies: COOKIES, fetchImpl: fake.fetch })
+  await assert.rejects(client.ask("你好", { modelCode: 4 }), (e) => {
+    assert.equal(e.retryAfter, 60)
+    return true
+  })
+})
+
+test("客户端取消：上游请求被中止、对话尽力删除", async () => {
+  const ctl = new AbortController()
+  const fake = fakeSeu({ post: { code: 0, response: "m1" } })
+  const client = new SeuClient({ cookies: COOKIES, fetchImpl: fake.fetch })
+  const p = client.ask("你好", { modelCode: 4, signal: ctl.signal, onUpdate: () => ctl.abort() })
+  await assert.rejects(p, (e) => e.name === "AbortError")
+  assert.ok(fake.calls.some((c) => c.path === "/api/chat/del-conversation"), "删对话被调用过")
+})

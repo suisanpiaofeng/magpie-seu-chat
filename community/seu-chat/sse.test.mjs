@@ -92,3 +92,29 @@ test("Assembler 没有思考标签时就是正文", () => {
   assert.deepEqual(a.push("你"), { content: "你" })
   assert.deepEqual(a.push("好"), { content: "好" })
 })
+
+test("idleMs：两个事件间超时就 reject seu_stream_stalled；heartbeat 算活动", async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const enc = new TextEncoder()
+  const mk = (pieces) =>
+    new Response(
+      new ReadableStream({
+        async start(c) {
+          for (const p of pieces) {
+            c.enqueue(enc.encode(p))
+            await sleep(60)
+          }
+          c.close()
+        },
+      }),
+    )
+  // 只有 heartbeat，间隔 60ms < idleMs 150 → 不该超时，流正常结束
+  await readSSE(mk(["event: heartbeat\ndata: ping\n\n", "event: heartbeat\ndata: ping\n\n"]), () => true, { idleMs: 150 })
+  // 一个事件后停住 → 150ms 内没有新事件 → reject
+  const stalled = new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode("data: a\n\n")) } }))
+  await assert.rejects(readSSE(stalled, () => true, { idleMs: 120 }), (e) => {
+    assert.equal(e.code, "seu_stream_stalled")
+    assert.equal(e.status, 504)
+    return true
+  })
+})

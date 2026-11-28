@@ -1,16 +1,19 @@
 {
   "name": "magpie-seu-chat",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "东南大学 ChatSEU (chatseu.seu.edu.cn) 网页版作为 magpie / OpenCode 的模型供应商：独立浏览器窗口登录统一认证，每个请求一次流式调用",
   "type": "module",
   "main": "./opencode.mjs",
   "license": "MIT",
   "private": true,
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "check": "node --check sse.mjs && node --check seu.mjs && node --check browser.mjs && node --check index.mjs && node --check opencode.mjs",
     "test": "node --test",
-    "probe": "node probe.mjs"
+    "probe": "node probe.mjs",
+    "sync": "node scripts/sync-community.mjs"
   },
   "files": [
     "index.mjs",
@@ -22,13 +25,28 @@
     "openai.mjs",
     "README.md"
   ],
-  "keywords": ["magpie", "magpie-plugin", "opencode-plugin", "opencode", "seu", "chatseu"],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode-plugin",
+    "opencode",
+    "seu",
+    "chatseu"
+  ],
   "magpie": {
     "maxConcurrency": 1,
     "options": {
       "models": [
-        { "id": "glm-5.3-flash", "name": "GLM5.3-Flash", "code": 4 },
-        { "id": "qwen3.8-flash-next", "name": "Qwen3.8-Flash-Next", "code": 3 }
+        {
+          "id": "glm-5.3-flash",
+          "name": "GLM5.3-Flash",
+          "code": 4
+        },
+        {
+          "id": "qwen3.8-flash-next",
+          "name": "Qwen3.8-Flash-Next",
+          "code": 3
+        }
       ]
     }
   }

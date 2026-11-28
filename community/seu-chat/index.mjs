@@ -22,6 +22,15 @@ import { flatten } from "./prompt.mjs"
 
 export const ID = "seu-chat"
 export const BASE = "https://seu-chat.invalid/v1"
+
+// estimateTokens 估算提示词 token：CJK 每字约 1 token，其余每 4 字符约
+// 1 token。旧的 length/3 把中文 4000 字报成 1334 token，agent 按这个
+// 预算会塞进远超上下文的内容。
+export function estimateTokens(s) {
+  const text = String(s ?? "")
+  const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/gu) ?? []).length
+  return cjk + Math.ceil((text.length - cjk) / 4)
+}
 // ChatSEU 的会话按空闲超时作废（Spring Boot 默认 30 分钟；实测下午的登录
 // 2 小时后已死，cookie 本身却还有 24 小时）。所以登录时写一个 25 分钟
 // 后的 expires，并提供 auth.refresh：magpie 的网关会在它到期前（最多每
@@ -43,7 +52,7 @@ function models(table) {
       name: m.name,
       limit: { context: 200000, output: 8192 },
       tool_call: true,
-      reasoning: false,
+      reasoning: true,
       attachment: false,
       modalities: { input: ["text"], output: ["text"] },
     }
@@ -139,11 +148,15 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
   const askWithRenew = async (s, prompt, opts) => {
     const run = () =>
       s.ask(prompt, opts).then((r) => {
-        if (r && !r.text && !r.reasoning)
-          throw new SeuError("ChatSEU 返回了空回复：请求可能超过它能处理的长度（prompt is too long），请压缩对话后重试。", {
-            code: "context_length_exceeded",
-            status: 413,
-          })
+        if (r && !String(r.text ?? "").trim()) {
+          const thought = String(r.reasoning ?? "").trim()
+          throw new SeuError(
+            thought
+              ? "ChatSEU 的模型只输出了思考过程，没有给出回答，请重试。"
+              : "ChatSEU 返回了空回复：请求可能超过它能处理的长度（prompt is too long），请压缩对话后重试。",
+            { code: thought ? "seu_empty_reply" : "context_length_exceeded", status: thought ? 502 : 413 },
+          )
+        }
         return r
       })
     try {
@@ -189,12 +202,17 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
             callback: async () => {
               const profile = join(browser.profileRoot(), randomBytes(6).toString("hex"))
               let cookies
+              let progress = ""
               try {
-                cookies = await browser.signIn(profile, { verify })
+                cookies = await browser.signIn(profile, { verify, onProgress: (m) => { progress = m } })
               } catch (e) {
                 return { type: "failed", error: "打开浏览器失败：" + String(e?.message ?? e) }
               }
-              if (!cookies) return { type: "failed", error: "五分钟内没有在窗口里完成东南大学登录，请再试一次。" }
+              if (!cookies)
+                return {
+                  type: "failed",
+                  error: progress ? progress + "，请检查网络或代理后重试。" : "五分钟内没有在窗口里完成东南大学登录，请再试一次。",
+                }
               let who
               try {
                 who = await verify(cookies)
@@ -286,7 +304,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           // 声明了工具才让解析器把裸 JSON（{"name","arguments"}）读成调用
           const toolNames = (Array.isArray(body.tools) ? body.tools : []).map((t) => (t?.function ?? t)?.name).filter((n) => typeof n === "string")
           const id = "chatcmpl-" + Math.random().toString(36).slice(2)
-          const promptTokens = () => Math.ceil(prompt.length / 3)
+          const promptTokens = () => estimateTokens(prompt)
           const ask = (onUpdate, sig) => askWithRenew(s, prompt, { modelCode: m.code, signal: sig, onUpdate })
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, toolNames, ask })
@@ -305,4 +323,4 @@ export default async function SeuChatProvider(input, options = {}) {
   return createPlugin({ client: input?.client, options })
 }
 
-export const _internal = { createPlugin, models, BASE, ID, cookiesOf, SeuError, MODELS, ORIGIN, CHAT_URL, MAX_PROMPT }
+export const _internal = { createPlugin, models, BASE, ID, cookiesOf, SeuError, estimateTokens, MODELS, ORIGIN, CHAT_URL, MAX_PROMPT }

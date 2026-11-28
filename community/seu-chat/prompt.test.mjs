@@ -1,7 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { parse, heldFrom } from "./prompt.mjs"
+import { readFileSync } from "node:fs"
+import { parse, heldFrom, flatten } from "./prompt.mjs"
 import { Streamer } from "./openai.mjs"
+
+const CASES = JSON.parse(readFileSync(new URL("./testdata/lift-cases.json", import.meta.url), "utf8"))
 
 const call_1 = () => "call_1"
 const TOOLS = ["get_weather"]
@@ -108,9 +111,15 @@ test("heldFrom：声明工具时扣住行首的 {\"name\"；没声明时不扣",
   assert.equal(heldFrom(raw, null), raw.length)
 })
 
-test("heldFrom：不在行首的 JSON 不扣（原设计：调用独占一行）；普通文本不扣", () => {
-  const raw = '答案 {"name": "get_weather"}'
-  assert.equal(heldFrom(raw, TOOLS), raw.length)
+test("heldFrom：句中出现已声明工具名的 JSON 也扣住（2026-11-28 泄漏形状）；普通文本与非工具名不扣", () => {
+  // 今天的真机 bug：模型把调用写在中文句子后，旧 heldFrom 不扣 → 半截 JSON 当正文吐出
+  const raw = '先确认系统里有没有可用的 Python：{"name":"codemode","arguments":{"code":"x"}}'
+  assert.ok(heldFrom(raw, ["codemode"]) <= raw.indexOf("{"), "扣在 JSON 起点或之前")
+  // 声明了工具时，句中 {"name" 一律先扣 —— 流式早期读不到 name 的值，
+  // 由 finish 的 parse 判断它是不是真调用（名字不匹配会放回正文）。
+  const plain = '答案 {"name": "Alice"}'
+  assert.ok(heldFrom(plain, TOOLS) <= plain.indexOf("{"))
+  // 普通回答没有调用：不扣
   assert.equal(heldFrom("普通回答没有调用", TOOLS), "普通回答没有调用".length)
 })
 
@@ -130,6 +139,16 @@ test("流式拼接 == 一次性解析：任意切点都一致（性质测试）"
     {
       tools: TOOLS,
       text: '好的。\n{"name": "get_weather", "arguments": {"city": "南京"}}',
+    },
+    {
+      // 2026-11-28 真机原文：扁平参数调用（工具调用被当正文漏给用户）
+      tools: ["powershell"],
+      text: '{"name":"powershell","command":"[Environment]::GetFolderPath(\'Desktop\'); Test-Path \'C:\\Users\\x\\a.md\'"}',
+    },
+    {
+      // 2026-11-28 真机原文：句中跟 codemode 调用
+      tools: ["codemode", "powershell"],
+      text: '先确认系统里有没有可用的 Python：{"name":"codemode","arguments":{"code":"const r = await tools.powershell({command: \'x\'})"}}',
     },
     { tools: TOOLS, text: "没有要调用的工具，直接回答。" },
   ]
@@ -154,4 +173,23 @@ test("流式拼接 == 一次性解析：任意切点都一致（性质测试）"
       // 是良性的既有差异；调用本身在任何切点都必须完全一致。
     }
   }
+})
+
+test("lift-cases 表：每条形状都抬升干净", () => {
+  for (const c of CASES) {
+    const r = parse(c.text, call_1, c.tools.length ? c.tools : null)
+    assert.deepEqual(r.calls.map((x) => [x.function.name, JSON.parse(x.function.arguments)]), c.calls, c.label + " 调用")
+    assert.equal(r.text.trim(), c.text_after.trim(), c.label + " 剩余正文")
+    assert.equal(r.unreadable.length, c.unreadable ?? 0, c.label + " unreadable 数")
+  }
+})
+
+test("flatten：孤儿 tool 结果（没有对应调用）照常落成文本，不崩", () => {
+  const p = flatten({ messages: [{ role: "user", content: "x" }, { role: "tool", tool_call_id: "nope", content: "42" }] })
+  assert.ok(p.includes("[tool result]\n42"))
+})
+
+test("flatten：tool_choice 指定的工具名也按大小写不敏感匹配", () => {
+  const body = { messages: [{ role: "user", content: "x" }], tools: [{ function: { name: "bash", parameters: { type: "object" } } }], tool_choice: { type: "function", function: { name: "Bash" } } }
+  assert.ok(flatten(body).includes("You must call the tool bash now."))
 })

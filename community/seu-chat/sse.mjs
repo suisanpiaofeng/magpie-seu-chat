@@ -1,3 +1,5 @@
+import { SeuError } from "./errors.mjs"
+
 // ChatSEU 的 SSE 读取与正文拼装。
 //
 // readSSE 读标准 Server-Sent Events（event:/id:/data: 行，空行派发）。
@@ -39,7 +41,7 @@ export function tagTail(s) {
 // data})；返回 false 即停止并取消流。读完 resolve；signal 中止时取消
 // 流并以 signal.reason（默认 AbortError）拒绝。多行 data 用 \n 拼接，
 // ":" 开头的行是注释，流结束时派发剩余的事件。
-export function readSSE(res, onEvent, { signal } = {}) {
+export function readSSE(res, onEvent, { signal, idleMs = 120_000 } = {}) {
   return new Promise((resolve, reject) => {
     if (!res.body) return resolve()
     const reader = res.body.getReader()
@@ -47,6 +49,18 @@ export function readSSE(res, onEvent, { signal } = {}) {
     let buf = ""
     let ev = { event: "", id: "", data: "" }
     let ended = false
+    let idle
+    const armIdle = () => {
+      clearTimeout(idle)
+      idle = setTimeout(() => {
+        if (ended) return
+        ended = true
+        signal?.removeEventListener("abort", abort)
+        reader.cancel().catch(() => {})
+        reject(new SeuError(`ChatSEU 的回复流 ${Math.round(idleMs / 1000)} 秒没有新内容。`, { code: "seu_stream_stalled", status: 504, retryAfter: 0 }))
+      }, idleMs)
+      idle.unref?.()
+    }
     const dispatch = async () => {
       if (ev.data === "" && ev.event === "" && ev.id === "") return true
       const out = { ...ev }
@@ -56,6 +70,7 @@ export function readSSE(res, onEvent, { signal } = {}) {
     const abort = () => {
       if (ended) return
       ended = true
+      clearTimeout(idle)
       reader.cancel().catch(() => {})
       reject(signal.reason ?? new DOMException("Aborted", "AbortError"))
     }
@@ -63,11 +78,13 @@ export function readSSE(res, onEvent, { signal } = {}) {
       if (signal.aborted) return abort()
       signal.addEventListener("abort", abort, { once: true })
     }
+    armIdle()
     ;(async () => {
       try {
         for (;;) {
           const { done, value } = await reader.read()
           if (done) break
+          armIdle()
           buf += dec.decode(value, { stream: true })
           let at
           while ((at = buf.indexOf("\n")) >= 0) {
@@ -102,6 +119,7 @@ export function readSSE(res, onEvent, { signal } = {}) {
     function stop() {
       if (ended) return
       ended = true
+      clearTimeout(idle)
       signal?.removeEventListener("abort", abort)
       reader.cancel().catch(() => {})
       resolve()
