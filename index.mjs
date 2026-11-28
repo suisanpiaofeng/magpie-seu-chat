@@ -202,12 +202,17 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
             callback: async () => {
               const profile = join(browser.profileRoot(), randomBytes(6).toString("hex"))
               let cookies
+              let progress = ""
               try {
-                cookies = await browser.signIn(profile, { verify })
+                cookies = await browser.signIn(profile, { verify, onProgress: (m) => { progress = m } })
               } catch (e) {
                 return { type: "failed", error: "打开浏览器失败：" + String(e?.message ?? e) }
               }
-              if (!cookies) return { type: "failed", error: "五分钟内没有在窗口里完成东南大学登录，请再试一次。" }
+              if (!cookies)
+                return {
+                  type: "failed",
+                  error: progress ? progress + "，请检查网络或代理后重试。" : "五分钟内没有在窗口里完成东南大学登录，请再试一次。",
+                }
               let who
               try {
                 who = await verify(cookies)
